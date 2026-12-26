@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>随记 Suiji — 本地优先、开源透明的安卓自动记账</title>
-  <meta name="description" content="钱花了，账也记好了。仅 3.7 MB 的开源安卓自动记账应用：纯端侧离线智能分类、类灵动岛可拖动倒计时胶囊、退款自动冲抵、报销/AA分摊与 WebDAV 自主备份。" />
+  <meta name="description" content="钱花了，账也记好了。内置端侧离线中文 OCR 仅 8.4 MB 的开源安卓自动记账应用：零 Key 离线识图、账单详情防重补漏、端侧分类、类灵动岛可拖动倒计时胶囊、退款自动冲抵与 WebDAV / 本地 JSON 备份。" />
   <style>
     :root {
       --bg: #FAFAF7;
@@ -470,14 +470,14 @@
       <div>
         <div class="meta-pill">
           <span class="meta-dot"></span>
-          <span>v0.1.0 · 3.7 MB 极轻体量 · Android 10+ · GPL-3.0 开源</span>
+          <span>v0.1.1 · 8.4 MB（含离线中文 OCR）· Android 10+ · GPL-3.0 开源</span>
         </div>
         <h1>钱花了，<br /><span class="accent">账也记好了。</span></h1>
         <p class="hero-desc">
           专为安卓打造的开源自动记账工具。100% 本地离线运行，纯端侧词典与记忆规则秒分账单；付款后在顶部弹出可拖动倒计时胶囊，看一眼不操心，点取消即撤回。
         </p>
         <div class="hero-cta">
-          <a class="btn btn-primary" href="#download">⬇ 下载正式版 APK (3.7 MB)</a>
+          <a class="btn btn-primary" href="#download">⬇ 下载正式版 APK (8.4 MB)</a>
           <button class="btn btn-demo" id="triggerPrimaryDemo" type="button">▶ 模拟一笔消费体验</button>
         </div>
         <div class="hero-specs">
@@ -592,7 +592,7 @@
 
       <div class="trust-strip">
         <span class="trust-pill">🔒 0 后台服务器与统计埋点</span>
-        <span class="trust-pill">📦 R8 精简至 3.7 MB</span>
+        <span class="trust-pill">📦 R8 + arm64 精简至 8.4 MB（含离线中文 OCR，0 遥测）</span>
         <span class="trust-pill">📖 GPL-3.0 开源代码可审计</span>
         <span class="trust-pill">🛡️ 支持「仅手点确认才入库」保守模式</span>
       </div>
@@ -650,23 +650,23 @@
         <div class="dl-card">
           <div class="version-row">
             <div>
-              <h3 style="font-size:20px;font-weight:800;">随记 Suiji <span class="mono">v0.1.0</span></h3>
-              <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">首个公开签名版 · 3.7 MB · arm64 / 通用架构</div>
+              <h3 style="font-size:20px;font-weight:800;">随记 Suiji <span class="mono">v0.1.1</span></h3>
+              <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">离线 OCR 识图升级版 · 8.4 MB · arm64-v8a · 0 遥测</div>
             </div>
-            <span class="version-tag">v0.1.0</span>
+            <span class="version-tag">v0.1.1</span>
           </div>
 
           <div style="margin-top:18px;display:flex;flex-wrap:wrap;gap:10px;">
-            <a class="btn btn-primary" href="https://github.com/XiangYu-BD/suiji/releases/download/v0.1.0/suiji-v0.1.0-release.apk" download>⬇ 直接下载 APK</a>
+            <a class="btn btn-primary" href="https://github.com/XiangYu-BD/suiji/releases/download/v0.1.1/suiji-v0.1.1-release.apk" download>⬇ 直接下载 APK</a>
             <a class="btn btn-ghost" href="https://github.com/XiangYu-BD/suiji" target="_blank" rel="noopener">查看 GitHub 源码</a>
           </div>
 
           <div class="checksum-box">
             <div class="checksum-head">
               <span>APK SHA-256 校验码</span>
-              <button class="copy-btn" data-copy="1cbddd66cd58c8b975e0207c737094125919069b270c63fd74d49bf4ef6764c3" type="button">复制</button>
+              <button class="copy-btn" data-copy="99a82133ab13ccf8c139914eb09b9adbef7060abfd852663a1aa51f44546b838" type="button">复制</button>
             </div>
-            <div class="checksum-val mono">1cbddd66cd58c8b975e0207c737094125919069b270c63fd74d49bf4ef6764c3</div>
+            <div class="checksum-val mono">99a82133ab13ccf8c139914eb09b9adbef7060abfd852663a1aa51f44546b838</div>
           </div>
 
           <div class="checksum-box" style="margin-top:10px;">
@@ -678,9 +678,8 @@
           </div>
 
           <ul class="changelog">
-            <li><strong>v0.1.0 首个公开版</strong>：双通道自动记账（通知 + 支付完成页）+ 3 分钟跨源合并 + 四重防误弹闸门。</li>
-            <li><strong>端侧离线智能 &amp; 类灵动岛胶囊</strong>：250+ 中文品牌词典与自建分类语义匹配、可拖动记位倒计时胶囊（支持真正取消撤回与通知栏降级）。</li>
-            <li><strong>全链路财务能力</strong>：退款自动冲抵、报销/AA 分摊、信用卡周期、多维报表（周/月/年/环比/商户 Top10）、订阅到期提醒、WebDAV 备份与全页面深色模式。</li>
+            <li><strong>v0.1.1 离线识图与防重补漏</strong>：内置免 API Key 纯端侧离线中文 OCR（支持美元/外币订阅、银行多笔账单、多图批量识图、来源缩略图预览与防重合单），彻底移除底层遥测组件；新增微信/支付宝单笔账单详情智能防重补漏、识别新卡自动登记信用卡、本地完整 JSON 导入导出及 Android 13+ 通知权限一键授权。</li>
+            <li><strong>v0.1.0 首个公开版</strong>：双通道自动记账 + 3 分钟跨源合并 + 端侧词典离线分类 + 类灵动岛可拖动倒计时胶囊 + 退款自动冲抵 + 报销/AA 分摊 + 信用卡周期 + 多维报表 + 订阅提醒 + WebDAV 备份 + 深色模式。</li>
           </ul>
         </div>
 
@@ -718,11 +717,11 @@
     const APPS_CATALOG = [
       {
         name: "随记 Suiji",
-        version: "v0.1.0",
+        version: "v0.1.1",
         badge: "已发布",
         icon: "随",
         gradient: "linear-gradient(135deg, #10B981, #1E6BF1)",
-        desc: "3.7 MB 本地优先安卓自动记账：端侧离线分类、类灵动岛可拖动胶囊、退款自动冲抵、报销/AA分摊与 WebDAV 自主备份。",
+        desc: "8.4 MB 本地优先安卓自动记账：免 Key 离线中文 OCR 识图、账单详情防重补漏、端侧离线分类、类灵动岛可拖动胶囊、退款自动冲抵与 WebDAV / JSON 备份。",
         actionText: "前往下载 →",
         href: "#download",
         coming: false

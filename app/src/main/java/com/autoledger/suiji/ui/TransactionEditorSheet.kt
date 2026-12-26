@@ -92,7 +92,8 @@ fun FullScreenTransactionEditorDialog(
         reimbursePercent: Int,
         reimburseAmountCents: Long,
         reimburseStatus: ReimburseStatus,
-        timestampMillis: Long
+        timestampMillis: Long,
+        paymentMethodDetail: String
     ) -> Unit,
     onRecordRefund: (Long, String) -> Unit,
     onLinkRefundToExpense: (Long) -> Unit,
@@ -112,6 +113,7 @@ fun FullScreenTransactionEditorDialog(
     var note by remember { mutableStateOf(tx.note) }
     var selectedCatId by remember { mutableStateOf(tx.categoryId) }
     var selectedCardId by remember { mutableStateOf(tx.creditCardId) }
+    var paymentMethodDetail by remember { mutableStateOf(tx.paymentMethodDetail) }
     var excluded by remember { mutableStateOf(tx.status == TransactionStatus.EXCLUDED.name) }
     var tagsText by remember { mutableStateOf(tx.tags) }
 
@@ -186,7 +188,8 @@ fun FullScreenTransactionEditorDialog(
                                     reimbursePct,
                                     computedReimbCents,
                                     reimburseStatus,
-                                    nextTs
+                                    nextTs,
+                                    paymentMethodDetail
                                 )
                             }
                         ) {
@@ -386,22 +389,38 @@ fun FullScreenTransactionEditorDialog(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("支付方式 / 归属信用卡", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        OutlinedTextField(
+                            value = paymentMethodDetail,
+                            onValueChange = { paymentMethodDetail = it },
+                            label = { Text("支付方式或卡信息（如：农业银行信用卡(1234)）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         if (cards.isNotEmpty()) {
-                            Text("归属信用卡", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilterChip(
                                     selected = selectedCardId == null,
                                     onClick = { selectedCardId = null },
-                                    label = { Text("不指定", fontSize = 12.sp) }
+                                    label = { Text("不指定卡片", fontSize = 12.sp) }
                                 )
                                 cards.forEach { card ->
                                     FilterChip(
                                         selected = selectedCardId == card.id,
-                                        onClick = { selectedCardId = card.id },
+                                        onClick = {
+                                            selectedCardId = card.id
+                                            paymentMethodDetail = card.displayLabel
+                                        },
                                         label = { Text(card.displayLabel, fontSize = 12.sp) }
                                     )
                                 }
                             }
+                        } else {
+                            Text(
+                                "收到银行信用卡扣款通知时会自动登记卡片，也可在底部「信用卡」页手动管理账单日。",
+                                fontSize = 12.sp,
+                                color = SuijiMuted
+                            )
                         }
 
                         Row(

@@ -24,13 +24,17 @@ android {
         applicationId = "com.autoledger.suiji"
         minSdk = 29
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.0"
+        versionCode = 12
+        versionName = "0.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+        resourceConfigurations += listOf("zh", "en")
     }
 
     signingConfigs {
@@ -79,8 +83,15 @@ android {
     }
 
     packaging {
+        dex {
+            useLegacyPackaging = true
+        }
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/*.kotlin_module"
         }
     }
 }
@@ -112,6 +123,9 @@ dependencies {
     // DataStore & WorkManager
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // Offline on-device Chinese + Latin OCR (no Google Play Services, no API key required)
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // Network & JSON & Zip
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

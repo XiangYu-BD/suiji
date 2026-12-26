@@ -1,23 +1,31 @@
 package com.autoledger.suiji.ui
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.autoledger.suiji.capture.SuijiAccessibilityService
 
 data class PermissionHealth(
     val notificationListenerEnabled: Boolean,
     val accessibilityEnabled: Boolean,
     val overlayEnabled: Boolean,
-    val batteryOptimizationIgnored: Boolean
+    val batteryOptimizationIgnored: Boolean,
+    val postNotificationsGranted: Boolean = true
 ) {
     val allReady: Boolean
-        get() = notificationListenerEnabled && accessibilityEnabled && overlayEnabled && batteryOptimizationIgnored
+        get() = notificationListenerEnabled &&
+            accessibilityEnabled &&
+            overlayEnabled &&
+            batteryOptimizationIgnored &&
+            postNotificationsGranted
 }
 
 object PermissionUtils {
@@ -40,12 +48,21 @@ object PermissionUtils {
         val overlayOk = Settings.canDrawOverlays(context)
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryOk = pm.isIgnoringBatteryOptimizations(context.packageName)
+        val postNotifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
 
         return PermissionHealth(
             notificationListenerEnabled = notifOk,
             accessibilityEnabled = a11yOk,
             overlayEnabled = overlayOk,
-            batteryOptimizationIgnored = batteryOk
+            batteryOptimizationIgnored = batteryOk,
+            postNotificationsGranted = postNotifOk
         )
     }
 
@@ -85,6 +102,16 @@ object PermissionUtils {
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
+    }
+
+    fun openAppNotificationSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            openAppDetailsSettings(context)
+        }
     }
 
     /**

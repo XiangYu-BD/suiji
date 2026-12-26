@@ -34,9 +34,15 @@ private class InMemoryLedgerStorage : LedgerStorage {
     val logs = mutableListOf<CaptureLogEntity>()
     private var nextTxId = 1L
     private var nextRuleId = 1L
+    private var nextCardId = 2L
 
     override suspend fun getActiveCategories(): List<CategoryEntity> = categories
     override suspend fun getActiveCreditCards(): List<CreditCardEntity> = cards
+    override suspend fun insertCreditCard(card: CreditCardEntity): Long {
+        val id = nextCardId++
+        cards.add(card.copy(id = id))
+        return id
+    }
     override suspend fun getCategoryRules(): List<CategoryRuleEntity> = rules.toList()
     override suspend fun incrementRuleHit(rule: CategoryRuleEntity) {
         val i = rules.indexOfFirst { it.id == rule.id }
@@ -229,5 +235,90 @@ class TransactionIngestionEngineTest {
         assertEquals(300000L, res.transaction!!.netExpenseCents)
         assertEquals(150000L, res.transaction!!.personalNetExpenseCents)
         assertEquals(150000L, res.transaction!!.pendingReimburseCents)
+    }
+
+    @Test
+    fun autoRegistersNewCreditCardFromBankNotice() = runTest {
+        val storage = InMemoryLedgerStorage()
+        storage.cards.clear() // 模拟用户一张卡都没手动添加过
+        val llm = FakeLlmClient(null)
+        val engine = TransactionIngestionEngine(storage, SmartClassifier(llm)) { AiSettings(enabled = false) }
+
+        val res = engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.NOTIFICATION,
+                packageName = EventParser.PKG_WECHAT,
+                appName = "微信",
+                title = "中国农业银行信用卡",
+                content = "您尾号6789的农业银行信用卡于今日消费人民币13.90元，商户：淘宝商城。",
+                timestampMillis = 1_760_000_000_000L
+            )
+        )
+        assertEquals(CaptureOutcome.CREATED, res.outcome)
+        assertEquals(1, storage.cards.size)
+        val autoCard = storage.cards.first()
+        assertEquals("农业银行", autoCard.bankName)
+        assertEquals("6789", autoCard.last4)
+        assertEquals(autoCard.id, res.transaction!!.creditCardId)
+    }
+
+    @Test
+    fun alipayBillDetailBackfillsMissedBillAndDedupsExistingBill() = runTest {
+        val storage = InMemoryLedgerStorage()
+        storage.cards.clear()
+        val llm = FakeLlmClient(null)
+        val engine = TransactionIngestionEngine(storage, SmartClassifier(llm)) { AiSettings(enabled = false) }
+
+        val zone = java.time.ZoneId.systemDefault()
+        val nowMillis = java.time.LocalDateTime.of(2026, 12, 26, 17, 0, 0).atZone(zone).toInstant().toEpochMilli()
+        val dec19Millis = java.time.LocalDateTime.of(2026, 12, 19, 10, 20, 0).atZone(zone).toInstant().toEpochMilli()
+
+        // 1. 漏记场景：账本里还没有 12月19日 145.00，翻看支付宝账单详情 -> 按原消费时间补录并自动登记农行卡
+        val missedEvent = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_ALIPAY,
+            appName = "支付宝",
+            title = "账单详情",
+            content = "账单详情\nOpenAI\n-145.00\n交易成功\n付款方式：农业银行信用卡(6789)\n商品说明：ChatGPT Plus\n创建时间：2026-12-19 10:20:00",
+            timestampMillis = nowMillis
+        )
+        val firstRes = engine.ingest(missedEvent)
+        assertEquals(CaptureOutcome.CREATED, firstRes.outcome)
+        assertEquals(1, storage.transactions.size)
+        assertEquals(dec19Millis, firstRes.transaction!!.timestampMillis)
+        assertEquals(1, storage.cards.size)
+        assertEquals("农业银行", storage.cards.first().bankName)
+
+        // 2. 防重场景：再次打开同一张账单详情 -> 绝不记重，直接忽略
+        val repeatRes = engine.ingest(missedEvent.copy(timestampMillis = nowMillis + 60_000L))
+        assertEquals(CaptureOutcome.IGNORED, repeatRes.outcome)
+        assertEquals(1, storage.transactions.size)
+
+        // 3. 已记但信息不全场景：先有一笔当天缺卡信息的 13.90，再打开支付宝账单详情 -> 不记重，而是补全农行卡号
+        val txToday = TransactionEntity(
+            id = 99L,
+            type = TransactionType.EXPENSE.name,
+            amountCents = 1390L,
+            merchant = "淘宝",
+            itemSummary = "耳机海绵",
+            paymentMethodDetail = "",
+            timestampMillis = nowMillis - 30 * 60_000L
+        )
+        storage.transactions.add(txToday)
+
+        val enrichEvent = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_ALIPAY,
+            appName = "支付宝",
+            title = "账单详情",
+            content = "账单详情\n淘宝\n-13.90\n交易成功\n付款方式：农业银行信用卡(6789)\n商品说明：xm3耳机海绵\n创建时间：2026-12-26 16:30:00",
+            timestampMillis = nowMillis
+        )
+        val enrichRes = engine.ingest(enrichEvent)
+        assertEquals(CaptureOutcome.MERGED, enrichRes.outcome)
+        assertEquals(2, storage.transactions.size) // 依然只有 2 笔，绝未记重！
+        val updatedToday = storage.transactions.first { it.id == 99L }
+        assertEquals(storage.cards.first().id, updatedToday.creditCardId)
+        assertEquals("农业银行信用卡(6789)", updatedToday.paymentMethodDetail)
     }
 }

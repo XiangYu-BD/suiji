@@ -72,11 +72,19 @@ class AppGraph(private val application: Application) {
                 val cards = storage.getActiveCreditCards()
                 val curCat = categories.find { it.id == tx.categoryId }
                 val curCard = cards.find { it.id == tx.creditCardId }
-                val badge = when (result.outcome) {
-                    CaptureOutcome.REFUND_MATCHED -> "退款已自动冲抵"
-                    CaptureOutcome.REFUND_UNMATCHED -> "退款待关联原单"
+                val isBillBackfill = tx.mergedSources.contains("(账单详情)")
+                val dateLabel = java.time.Instant.ofEpochMilli(tx.timestampMillis)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .toLocalDate()
+                    .let { "${it.monthValue}月${it.dayOfMonth}日" }
+                val badge = when {
+                    result.outcome == CaptureOutcome.REFUND_MATCHED -> "退款已自动冲抵"
+                    result.outcome == CaptureOutcome.REFUND_UNMATCHED -> "退款待关联原单"
+                    isBillBackfill -> "漏记补录 · $dateLabel · 点确认入库"
                     else -> null
                 }
+                // 账单详情补漏强制走「手动点确认才入库」，随便翻旧账单绝不误记
+                val effectiveAutoConfirm = if (isBillBackfill) false else settings.autoConfirmOnTimeout
 
                 if (bubbleOverlay.canDrawOverlay()) {
                     bubbleOverlay.showTransactionBubble(
@@ -85,9 +93,9 @@ class AppGraph(private val application: Application) {
                         categories = categories,
                         currentCard = curCard,
                         cards = cards,
-                        durationSeconds = settings.bubbleDurationSeconds,
+                        durationSeconds = if (isBillBackfill) maxOf(6, settings.bubbleDurationSeconds) else settings.bubbleDurationSeconds,
                         customOffsetYDp = settings.bubbleOffsetYDp,
-                        autoConfirmOnTimeout = settings.autoConfirmOnTimeout,
+                        autoConfirmOnTimeout = effectiveAutoConfirm,
                         headerBadge = badge,
                         onOffsetYChanged = { newYDp ->
                             scope.launch { settingsRepository.updateBubbleOffsetYDp(newYDp) }

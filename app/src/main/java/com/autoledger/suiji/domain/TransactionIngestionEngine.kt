@@ -30,6 +30,7 @@ data class IngestionResult(
 interface LedgerStorage {
     suspend fun getActiveCategories(): List<CategoryEntity>
     suspend fun getActiveCreditCards(): List<CreditCardEntity>
+    suspend fun insertCreditCard(card: CreditCardEntity): Long = 0L
     suspend fun getCategoryRules(): List<CategoryRuleEntity>
     suspend fun incrementRuleHit(rule: CategoryRuleEntity)
     suspend fun upsertRule(pattern: String, categoryId: Long, creditCardId: Long?)
@@ -49,8 +50,9 @@ class TransactionIngestionEngine(
     private val mutex = Mutex()
 
     companion object {
-        const val CROSS_SOURCE_MERGE_WINDOW_MS = 180_000L // ±3 分钟跨 APP 合并窗口
-        const val SAME_SOURCE_DEDUP_WINDOW_MS = 20_000L   // 同来源 20 秒内去重
+        const val CROSS_SOURCE_MERGE_WINDOW_MS = 180_000L          // ±3 分钟跨 APP 合并窗口
+        const val BILL_DETAIL_DEDUP_WINDOW_MS = 12L * 3600 * 1000L // 账单详情页补漏：±12 小时同金额防重窗口
+        const val SAME_SOURCE_DEDUP_WINDOW_MS = 20_000L            // 同来源 20 秒内去重
         const val REFUND_LOOKBACK_DAYS_MS = 45L * 24 * 60 * 60 * 1000L
     }
 
@@ -76,24 +78,30 @@ class TransactionIngestionEngine(
         }
 
         val cards = storage.getActiveCreditCards()
-        val matchedCard = matchCreditCard(parsed, cards)
-        val sourceTag = "${parsed.sourceApp}(${if (event.channel.name == "ACCESSIBILITY") "页面" else "通知"})"
+        val matchedCard = resolveOrAutoRegisterCreditCard(parsed, cards)
+        val sourceTag = if (parsed.isBillDetailBackfill) {
+            "${parsed.sourceApp}(账单详情)"
+        } else {
+            "${parsed.sourceApp}(${if (event.channel.name == "ACCESSIBILITY") "页面" else "通知"})"
+        }
+        val effectiveTimestampMillis = parsed.eventTimestampMillis ?: event.timestampMillis
+        val mergeWindowMs = if (parsed.isBillDetailBackfill) BILL_DETAIL_DEDUP_WINDOW_MS else CROSS_SOURCE_MERGE_WINDOW_MS
 
-        // 1. 检查 ±3 分钟内同金额同类型记录（防重 & 跨 APP 拼合）
+        // 1. 检查同金额同类型记录（实时采集用 ±3 分钟；账单详情补漏用原交易时间 ±12 小时防重）
         val recentMatches = storage.findRecentSameAmount(
             amountCents = parsed.amountCents,
             type = parsed.type.name,
-            minTime = event.timestampMillis - CROSS_SOURCE_MERGE_WINDOW_MS,
-            maxTime = event.timestampMillis + CROSS_SOURCE_MERGE_WINDOW_MS
+            minTime = effectiveTimestampMillis - mergeWindowMs,
+            maxTime = effectiveTimestampMillis + mergeWindowMs
         )
 
         if (recentMatches.isNotEmpty()) {
-            val target = recentMatches.first()
+            val target = recentMatches.minByOrNull { abs(it.timestampMillis - effectiveTimestampMillis) } ?: recentMatches.first()
             val timeDiff = abs(event.timestampMillis - target.timestampMillis)
             val isSameSource = target.dedupFingerprint == parsed.dedupKey ||
                 target.mergedSources.contains(sourceTag)
 
-            if (isSameSource && timeDiff <= SAME_SOURCE_DEDUP_WINDOW_MS) {
+            if (isSameSource && (parsed.isBillDetailBackfill || timeDiff <= SAME_SOURCE_DEDUP_WINDOW_MS)) {
                 storage.insertCaptureLog(
                     CaptureLogEntity(
                         timestampMillis = event.timestampMillis,
@@ -103,15 +111,37 @@ class TransactionIngestionEngine(
                         title = sanitizedTitle,
                         content = sanitizedContent,
                         outcome = CaptureOutcome.IGNORED.name,
-                        detail = "20秒内同源重复触发，已去重(#${target.id})",
+                        detail = if (parsed.isBillDetailBackfill) "账单详情防重：已记过该笔(#${target.id})" else "20秒内同源重复触发，已去重(#${target.id})",
                         transactionId = target.id
                     )
                 )
                 return@withLock IngestionResult(CaptureOutcome.IGNORED, transaction = target, detail = "同源去重")
             }
 
-            // 跨来源合并（例如：京东页面拿商品名 + 支付宝通知拿支付渠道 + 招行公众号拿信用卡尾号）
+            // 跨来源合并 / 账单详情补全原单（绝不记重）
             val merged = mergeTransaction(target, parsed, matchedCard, sourceTag)
+            if (parsed.isBillDetailBackfill) {
+                val enriched = merged.creditCardId != target.creditCardId ||
+                    merged.paymentMethodDetail != target.paymentMethodDetail ||
+                    merged.itemSummary != target.itemSummary ||
+                    merged.merchant != target.merchant
+                if (!enriched) {
+                    storage.insertCaptureLog(
+                        CaptureLogEntity(
+                            timestampMillis = event.timestampMillis,
+                            channel = event.channel.name,
+                            packageName = event.packageName,
+                            appName = event.appName,
+                            title = sanitizedTitle,
+                            content = sanitizedContent,
+                            outcome = CaptureOutcome.IGNORED.name,
+                            detail = "账单详情防重：账本中已有完整记录(#${target.id})，未重复记账",
+                            transactionId = target.id
+                        )
+                    )
+                    return@withLock IngestionResult(CaptureOutcome.IGNORED, transaction = target, detail = "账本已存在，跳过重复")
+                }
+            }
             val shouldReclassify = parsed.type == TransactionType.EXPENSE &&
                 (merged.itemSummary != target.itemSummary || merged.merchant != target.merchant) &&
                 target.classificationSource != ClassificationSource.MANUAL.name &&
@@ -181,8 +211,8 @@ class TransactionIngestionEngine(
                 sourceApp = parsed.sourceApp,
                 merchant = parsed.merchant.ifBlank { if (parsed.type == TransactionType.REPAYMENT) "信用卡还款" else "内部转账" },
                 itemSummary = parsed.itemSummary.ifBlank { if (parsed.type == TransactionType.REPAYMENT) "还款不计支出" else "转账不计收支" },
-                timestampMillis = event.timestampMillis,
-                needsReview = false,
+                timestampMillis = effectiveTimestampMillis,
+                needsReview = parsed.isBillDetailBackfill,
                 aiConfidence = 0.95f,
                 classificationSource = ClassificationSource.BUILTIN.name,
                 dedupFingerprint = parsed.dedupKey,
@@ -248,8 +278,8 @@ class TransactionIngestionEngine(
             sourceApp = parsed.sourceApp,
             merchant = parsed.merchant,
             itemSummary = classification.normalizedItem ?: parsed.itemSummary,
-            timestampMillis = event.timestampMillis,
-            needsReview = classification.needsReview,
+            timestampMillis = effectiveTimestampMillis,
+            needsReview = classification.needsReview || parsed.isBillDetailBackfill,
             aiConfidence = classification.confidence,
             classificationSource = classification.source.name,
             dedupFingerprint = parsed.dedupKey,
@@ -276,7 +306,11 @@ class TransactionIngestionEngine(
             )
         )
 
-        IngestionResult(CaptureOutcome.CREATED, transaction = saved, detail = "已自动记账")
+        IngestionResult(
+            outcome = CaptureOutcome.CREATED,
+            transaction = saved,
+            detail = if (parsed.isBillDetailBackfill) "账单详情补漏（待确认）" else "已自动记账"
+        )
     }
 
     private suspend fun handleRefundEvent(
@@ -445,8 +479,14 @@ class TransactionIngestionEngine(
     ): TransactionEntity {
         val mergedItem = pickRicherText(existing.itemSummary, incoming.itemSummary, preferIncoming = incoming.isOrderDetailSource)
         val mergedMerchant = pickRicherMerchant(existing.merchant, incoming.merchant)
-        val mergedCardId = existing.creditCardId ?: incomingCard?.id
+        val mergedCardId = if (incoming.isBankNoticeSource && incomingCard != null) {
+            incomingCard.id
+        } else {
+            existing.creditCardId ?: incomingCard?.id
+        }
         val mergedMethod = when {
+            incoming.isBankNoticeSource && incoming.paymentMethodDetail.contains("(") -> incoming.paymentMethodDetail
+            incoming.isBankNoticeSource && incomingCard != null -> incomingCard.displayLabel
             existing.paymentMethodDetail.contains("(") -> existing.paymentMethodDetail
             incoming.paymentMethodDetail.contains("(") -> incoming.paymentMethodDetail
             existing.paymentMethodDetail.isNotBlank() -> existing.paymentMethodDetail
@@ -532,6 +572,42 @@ class TransactionIngestionEngine(
             if (bankMatches.size == 1) return bankMatches.first()
         }
         return null
+    }
+
+    /**
+     * 匹配已有信用卡；若捕获到带「明确银行名 + 4 位尾号」的信用卡交易且尚未登记，则自动登记进信用卡列表，
+     * 省去用户手动逐张录卡的麻烦（后续可按需在信用卡页微调账单日与还款日）。
+     */
+    private suspend fun resolveOrAutoRegisterCreditCard(
+        parsed: ParsedEvent,
+        cards: List<CreditCardEntity>
+    ): CreditCardEntity? {
+        matchCreditCard(parsed, cards)?.let { return it }
+
+        val bank = parsed.bankHint?.trim().orEmpty()
+        val last4 = parsed.cardLast4?.filter(Char::isDigit).orEmpty()
+        if (bank.length < 2 || last4.length != 4) return null
+
+        val detail = parsed.paymentMethodDetail
+        val isExplicitDebit = detail.contains("储蓄卡") || detail.contains("借记卡")
+        val looksLikeCreditCard = !isExplicitDebit && (
+            detail.contains("信用卡") ||
+                parsed.isBankNoticeSource ||
+                parsed.type == TransactionType.REPAYMENT
+            )
+        if (!looksLikeCreditCard) return null
+
+        val newCard = CreditCardEntity(
+            bankName = bank,
+            cardName = "${bank}信用卡",
+            last4 = last4,
+            billingDay = 10,
+            repaymentDay = 28,
+            isDefault = cards.isEmpty(),
+            isArchived = false
+        )
+        val newId = storage.insertCreditCard(newCard)
+        return if (newId > 0L) newCard.copy(id = newId) else null
     }
 
     suspend fun linkRefundManually(refundTxId: Long, originalExpenseId: Long): Boolean = mutex.withLock {

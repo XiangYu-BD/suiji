@@ -56,8 +56,12 @@ class SmartClassifier(
         ) to "正餐外卖",
 
         // AI API / 订阅 / 硬件 / 云服务 / 软件会员
-        listOf("deepseek", "深度求索", "openai", "anthropic", "openrouter", "siliconflow", "api充值") to "API充值",
-        listOf("chatgpt", "claude", "cursor", "gemini", "copilot", "perplexity", "poe", "midjourney", "notion ai") to "AI订阅",
+        listOf("deepseek", "深度求索", "openai api", "anthropic api", "openrouter", "siliconflow", "api充值") to "API充值",
+        listOf(
+            "chatgpt", "chatgpt plus", "openai", "claude", "claude pro", "cursor", "gemini",
+            "gemini advanced", "google ai", "google ultra", "ai ultra", "ai pro", "copilot",
+            "perplexity", "poe", "midjourney", "notion ai", "grok"
+        ) to "AI订阅",
         listOf("遥控器", "开发板", "esp32", "树莓派", "智能音箱", "传感器", "智能门锁") to "AI硬件",
         listOf("阿里云", "腾讯云", "华为云", "cloudflare", "aws", "vultr", "bandwagon", "vps", "域名", "服务器") to "云服务域名",
         listOf("剪映", "capcut", "google one", "app store", "itunes", "icloud", "wps", "夸克", "百度网盘", "阿里云盘", "github", "1password", "软件会员") to "软件会员",

@@ -5,10 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import com.autoledger.suiji.capture.EventParser
 import com.autoledger.suiji.data.db.CategoryEntity
+import com.autoledger.suiji.data.db.CategoryRuleEntity
 import com.autoledger.suiji.data.model.AiSettings
+import com.autoledger.suiji.data.model.ParsedEvent
 import com.autoledger.suiji.data.model.TransactionType
 import com.autoledger.suiji.data.model.parseYuanToCents
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -33,13 +37,94 @@ data class VisionReceiptDraft(
     val itemSummary: String,
     val suggestedCategoryName: String,
     val cardLast4: String?,
-    val note: String
+    val note: String,
+    val transactionDate: LocalDate? = null,
+    val sourceLabel: String = "离线识图",
+    val sourceImageUri: String? = null,
+    val bankHint: String? = null,
+    val duplicateTxId: Long? = null,
+    val duplicateSummary: String? = null
 )
 
 class ReceiptVisionClient {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val mediaType = "application/json; charset=utf-8".toMediaType()
+    private val localOcr = LocalOcrRecognizer()
+
+    /**
+     * 端侧离线优先的账单截图识别：
+     * 1. 默认先跑本机 ML Kit 中文离线 OCR + LocalReceiptOcrParser + SmartClassifier（0 API Key、0 联网）；
+     * 2. 若离线未提取到有效金额，且用户主动配置了多模态云端视觉 Key，再自动回退云端视觉识别。
+     */
+    suspend fun recognizeBatchOfflineFirst(
+        context: Context,
+        imageUri: Uri,
+        settings: AiSettings,
+        categories: List<CategoryEntity>,
+        rules: List<CategoryRuleEntity>,
+        classifier: SmartClassifier
+    ): Result<List<VisionReceiptDraft>> = withContext(Dispatchers.IO) {
+        val ocrResult = localOcr.extractTextLines(context, imageUri)
+        val rawText = ocrResult.getOrNull().orEmpty()
+        val parsedList = if (rawText.isNotBlank()) {
+            LocalReceiptOcrParser.parseReceipts(rawText)
+        } else {
+            emptyList()
+        }
+
+        if (parsedList.isNotEmpty()) {
+            val offlineAi = settings.copy(enabled = false)
+            val drafts = parsedList.map { parsed ->
+                val cls = classifier.classify(
+                    parsed = ParsedEvent(
+                        type = parsed.type,
+                        amountCents = parsed.amountCents,
+                        merchant = parsed.merchant,
+                        itemSummary = parsed.itemSummary,
+                        paymentChannel = "离线识图",
+                        paymentMethodDetail = parsed.cardLast4?.let { "尾号$it" }.orEmpty(),
+                        cardLast4 = parsed.cardLast4,
+                        sourceApp = "截图"
+                    ),
+                    categories = categories,
+                    rules = rules,
+                    aiSettings = offlineAi
+                )
+                VisionReceiptDraft(
+                    type = parsed.type,
+                    amountCents = parsed.amountCents,
+                    merchant = parsed.merchant,
+                    itemSummary = parsed.itemSummary,
+                    suggestedCategoryName = cls.categoryName,
+                    cardLast4 = parsed.cardLast4,
+                    note = parsed.note,
+                    transactionDate = parsed.transactionDate,
+                    sourceLabel = "离线识图",
+                    sourceImageUri = imageUri.toString(),
+                    bankHint = EventParser.detectBankName("$rawText ${parsed.merchant} ${parsed.note}")
+                )
+            }
+            return@withContext Result.success(drafts)
+        }
+
+        // 离线未提取到金额时：若用户主动配了多模态云端 Key，则无缝兜底云端识别
+        val hasCloudKey = settings.visionApiKey.ifBlank { settings.apiKey }.isNotBlank() &&
+            settings.visionBaseUrl.ifBlank { settings.baseUrl }.isNotBlank()
+        if (hasCloudKey) {
+            return@withContext recognizeFromUri(context, imageUri, settings, categories)
+                .map { listOf(it.copy(sourceLabel = "云端识图", sourceImageUri = imageUri.toString())) }
+        }
+
+        val errReason = if (ocrResult.isFailure) {
+            "本地离线识图异常：${ocrResult.exceptionOrNull()?.message ?: "图片无法解码"}"
+        } else if (rawText.isBlank()) {
+            "未在图片中识别到清晰文字，请换一张更清晰的账单截图重试"
+        } else {
+            "本地已识别图片文字，但未定位到有效金额数字，请确认截图中包含完整交易金额"
+        }
+        Result.failure(IllegalStateException(errReason))
+    }
 
     @Serializable
     private data class RawVisionReceipt(

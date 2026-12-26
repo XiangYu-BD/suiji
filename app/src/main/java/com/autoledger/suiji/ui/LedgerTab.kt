@@ -1,12 +1,21 @@
 package com.autoledger.suiji.ui
 
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -898,8 +907,8 @@ fun LedgerTab(
             cards = state.creditCards,
             onDismiss = { selectedTx = null },
             onCreateCategory = { viewModel.saveCategory(it) },
-            onSave = { catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis ->
-                viewModel.updateTransaction(tx, catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis)
+            onSave = { catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis, methodDetail ->
+                viewModel.updateTransaction(tx, catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis, methodDetail)
                 selectedTx = null
             },
             onRecordRefund = { refundCents, note ->
@@ -1276,6 +1285,7 @@ fun AddManualTransactionDialog(
     initialDraft: VisionReceiptDraft? = null,
     onCreateCategory: (CategoryEntity) -> Unit,
     onDismiss: () -> Unit,
+    onMergeIntoExisting: ((existingTxId: Long, categoryId: Long?, creditCardId: Long?, merchant: String, itemSummary: String, note: String) -> Unit)? = null,
     onConfirm: (TransactionType, Long, Long?, Long?, String, String, String, String, Int, ReimburseStatus, Long) -> Unit
 ) {
     val zone = remember { ZoneId.systemDefault() }
@@ -1286,18 +1296,29 @@ fun AddManualTransactionDialog(
     }
     var itemSummary by remember(initialDraft) { mutableStateOf(initialDraft?.itemSummary.orEmpty()) }
     var merchant by remember(initialDraft) { mutableStateOf(initialDraft?.merchant.orEmpty()) }
-    var dateText by remember { mutableStateOf(today.toString()) }
+    var dateText by remember(initialDraft) {
+        mutableStateOf(initialDraft?.transactionDate?.toString() ?: today.toString())
+    }
     var note by remember(initialDraft) { mutableStateOf(initialDraft?.note.orEmpty()) }
     var tags by remember { mutableStateOf("") }
-    var reimbursePct by remember { mutableIntStateOf(0) }
 
     val existingTags = remember(allTransactions) { collectExistingTags(allTransactions) }
     val filteredCats = categories.filter { !it.isArchived && it.type == type.name }
-    var selectedCatId by remember(type, filteredCats, initialDraft) {
+    val initialMatchedCat = remember(type, filteredCats, initialDraft) {
         val suggested = initialDraft?.suggestedCategoryName?.let { name ->
-            filteredCats.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id
+            filteredCats.firstOrNull { it.name.equals(name, ignoreCase = true) }
         }
-        mutableStateOf(suggested ?: filteredCats.firstOrNull { it.parentId != null }?.id ?: filteredCats.firstOrNull()?.id)
+        suggested ?: filteredCats.firstOrNull { it.parentId != null } ?: filteredCats.firstOrNull()
+    }
+    var selectedCatId by remember(type, filteredCats, initialDraft) {
+        mutableStateOf(initialMatchedCat?.id)
+    }
+    var reimbursePct by remember(initialDraft, initialMatchedCat) {
+        val parentCat = initialMatchedCat?.parentId?.let { pid -> categories.find { it.id == pid } }
+        val pct = if (type == TransactionType.EXPENSE && initialDraft != null) {
+            maxOf(initialMatchedCat?.defaultReimbursePercent ?: 0, parentCat?.defaultReimbursePercent ?: 0)
+        } else 0
+        mutableIntStateOf(pct)
     }
     var selectedCardId by remember(initialDraft, cards) {
         val byLast4 = initialDraft?.cardLast4?.let { last4 ->
@@ -1310,7 +1331,7 @@ fun AddManualTransactionDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (initialDraft != null) "AI 识图核对入账" else "记一笔",
+                if (initialDraft != null) "${initialDraft.sourceLabel}核对入账" else "记一笔",
                 fontWeight = FontWeight.Bold
             )
         },
@@ -1319,6 +1340,51 @@ fun AddManualTransactionDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                initialDraft?.sourceImageUri?.let { imgUri ->
+                    OcrSourceThumbnailStrip(imageUriStr = imgUri)
+                }
+                val dupId = initialDraft?.duplicateTxId
+                if (dupId != null && !initialDraft.duplicateSummary.isNullOrBlank()) {
+                    Surface(
+                        color = SuijiColors.orangeSoft,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "防重提醒：账本中已有疑似同笔账单",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SuijiOrange
+                            )
+                            Text(
+                                initialDraft.duplicateSummary,
+                                fontSize = 11.5.sp,
+                                color = SuijiColors.textPrimary
+                            )
+                            if (onMergeIntoExisting != null) {
+                                Button(
+                                    onClick = {
+                                        onMergeIntoExisting(
+                                            dupId,
+                                            selectedCatId,
+                                            selectedCardId,
+                                            merchant,
+                                            itemSummary,
+                                            note
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("合并补全原单（不记重）", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = type == TransactionType.EXPENSE, onClick = { type = TransactionType.EXPENSE }, label = { Text("支出") })
                     FilterChip(selected = type == TransactionType.INCOME, onClick = { type = TransactionType.INCOME }, label = { Text("收入") })
@@ -1433,5 +1499,204 @@ fun AddManualTransactionDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         }
+    )
+}
+
+@Composable
+fun BatchOcrImportDialog(
+    drafts: List<VisionReceiptDraft>,
+    onEditSingle: (VisionReceiptDraft) -> Unit,
+    onImportSelected: (List<VisionReceiptDraft>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedIndices by remember(drafts) {
+        mutableStateOf(
+            drafts.indices.filter { drafts[it].duplicateTxId == null }.toSet()
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("离线识图 · 发现 ${drafts.size} 笔账单", fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "已通过手机端侧离线 OCR 识别出多条记录。可勾选批量入账，或点单条右侧「改」进入精细编辑。",
+                    fontSize = 12.sp,
+                    color = SuijiMuted
+                )
+                drafts.forEachIndexed { idx, draft ->
+                    val checked = idx in selectedIndices
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = SuijiColors.chipBg)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedIndices = if (checked) selectedIndices - idx else selectedIndices + idx
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedIndices = if (isChecked) selectedIndices + idx else selectedIndices - idx
+                                }
+                            )
+                            draft.sourceImageUri?.let { uriStr ->
+                                OcrMiniThumb(imageUriStr = uriStr)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    draft.merchant.ifBlank { draft.itemSummary },
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val meta = buildList {
+                                    draft.transactionDate?.let { add(it.toString()) }
+                                    if (draft.suggestedCategoryName.isNotBlank()) add(draft.suggestedCategoryName)
+                                    if (draft.note.isNotBlank()) add(draft.note)
+                                }.joinToString(" · ")
+                                if (draft.duplicateTxId != null) {
+                                    Text(
+                                        "疑似已记（已取消勾选防重）· ${draft.duplicateSummary.orEmpty()}",
+                                        fontSize = 10.5.sp,
+                                        color = SuijiOrange,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else if (meta.isNotBlank()) {
+                                    Text(meta, fontSize = 11.sp, color = SuijiMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Text(
+                                text = (if (draft.type == TransactionType.EXPENSE) "-" else "+") + formatYuan(draft.amountCents),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (draft.type == TransactionType.REFUND || draft.type == TransactionType.INCOME) SuijiGreen else SuijiColors.textPrimary
+                            )
+                            TextButton(
+                                onClick = { onEditSingle(draft) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("改", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedIndices.isNotEmpty(),
+                onClick = {
+                    val picked = drafts.filterIndexed { idx, _ -> idx in selectedIndices }
+                    onImportSelected(picked)
+                }
+            ) {
+                Text("记入选中 (${selectedIndices.size} 笔)")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun rememberOcrThumbnail(imageUriStr: String, maxSide: Int): ImageBitmap? {
+    val context = LocalContext.current
+    var bitmap by remember(imageUriStr, maxSide) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(imageUriStr, maxSide) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(imageUriStr)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                var sample = 1
+                val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                if (longest > maxSide) {
+                    while (longest / sample > maxSide * 2) sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    return bitmap
+}
+
+@Composable
+private fun OcrSourceThumbnailStrip(imageUriStr: String) {
+    var expanded by remember { mutableStateOf(false) }
+    val thumb = rememberOcrThumbnail(imageUriStr, maxSide = if (expanded) 900 else 280) ?: return
+    Surface(
+        color = SuijiColors.chipBg,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        if (expanded) {
+            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("来源截图预览（点图收起 · 仅核对用，不占账本空间）", fontSize = 11.sp, color = SuijiMuted)
+                Image(
+                    bitmap = thumb,
+                    contentDescription = "识别来源截图",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = "识别来源截图",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("来源截图核对预览", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("点击可展开核对原图，不写入数据库", fontSize = 11.sp, color = SuijiMuted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OcrMiniThumb(imageUriStr: String) {
+    val thumb = rememberOcrThumbnail(imageUriStr, maxSide = 120) ?: return
+    Image(
+        bitmap = thumb,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(6.dp))
     )
 }

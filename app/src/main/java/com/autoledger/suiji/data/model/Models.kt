@@ -86,7 +86,9 @@ data class ParsedEvent(
     val isOrderDetailSource: Boolean = false,
     val isBankNoticeSource: Boolean = false,
     val isLowInfoPersonalTransfer: Boolean = false,
-    val dedupKey: String = ""
+    val dedupKey: String = "",
+    val eventTimestampMillis: Long? = null,
+    val isBillDetailBackfill: Boolean = false
 )
 
 data class ClassificationResult(

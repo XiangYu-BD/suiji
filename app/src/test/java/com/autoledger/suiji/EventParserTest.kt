@@ -157,5 +157,25 @@ class EventParserTest {
             content = "商品详情\n扫地机器人配件\n¥116.00\n加入购物车\n立即购买"
         )
         assertNull(EventParser.parse(productPage))
+
+        // 淘宝/支付宝收银台预付款弹窗（含「使用密码」与「支付成功得绿色能量5g」促销文案）绝不提前抓取默认卡
+        val taobaoPrePayCashier = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_TAOBAO,
+            appName = "淘宝",
+            title = "关闭",
+            content = "关闭\n使用密码\n支付金额13.90元\n支付成功得绿色能量5g\n招商银行信用卡(1234)"
+        )
+        assertNull(EventParser.parse(taobaoPrePayCashier))
+
+        // 支付宝首页信息流（松开刷新 / 搜索框 / 天气）绝不误捕获或误合并
+        val alipayHomeFeed = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_ALIPAY,
+            appName = "支付宝",
+            title = "松开刷新",
+            content = "松开刷新\n杭州\n晴 4℃\n搜索框\n你有一笔13.90元的支出"
+        )
+        assertNull(EventParser.parse(alipayHomeFeed))
     }
 }

@@ -1,6 +1,8 @@
 package com.autoledger.suiji
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -48,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.autoledger.suiji.ui.AddManualTransactionDialog
+import com.autoledger.suiji.ui.BatchOcrImportDialog
 import com.autoledger.suiji.ui.CardsTab
 import com.autoledger.suiji.ui.LedgerTab
 import com.autoledger.suiji.ui.MainViewModel
@@ -124,6 +127,7 @@ private fun SuijiMainScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsState()
     val visionDraft by viewModel.visionDraft.collectAsState()
+    val visionBatchDrafts by viewModel.visionBatchDrafts.collectAsState()
     val isVisionLoading by viewModel.isVisionLoading.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -132,10 +136,27 @@ private fun SuijiMainScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.recognizeReceiptImages(uris)
+        }
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permissionHealth = PermissionUtils.checkHealth(context)
+        if (!granted) {
+            PermissionUtils.openAppNotificationSettings(context)
+        }
+    }
+
+    val jsonImportPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.recognizeReceiptImage(uri)
+            viewModel.importJsonBackupFromUri(uri)
         }
     }
 
@@ -251,8 +272,16 @@ private fun SuijiMainScreen(
                     viewModel = viewModel,
                     permissionHealth = permissionHealth,
                     onRefreshPermissions = { permissionHealth = PermissionUtils.checkHealth(context) },
+                    onRequestPostNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            PermissionUtils.openAppNotificationSettings(context)
+                        }
+                    },
                     onLaunchCsvPicker = { csvPickerLauncher.launch(arrayOf("text/*", "application/csv", "application/octet-stream", "*/*")) },
-                    onLaunchXiaomiPicker = { xiaomiPickerLauncher.launch(arrayOf("application/zip", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "*/*")) }
+                    onLaunchXiaomiPicker = { xiaomiPickerLauncher.launch(arrayOf("application/zip", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "*/*")) },
+                    onLaunchJsonImportPicker = { jsonImportPickerLauncher.launch(arrayOf("application/json", "text/*", "*/*")) }
                 )
             }
         }
@@ -302,6 +331,9 @@ private fun SuijiMainScreen(
             initialDraft = draft,
             onCreateCategory = { viewModel.saveCategory(it) },
             onDismiss = { viewModel.dismissVisionDraft() },
+            onMergeIntoExisting = { existingId, catId, cardId, merchant, item, note ->
+                viewModel.mergeVisionDraftIntoExisting(existingId, draft, catId, cardId, merchant, item, note)
+            },
             onConfirm = { type, cents, catId, cardId, merchant, item, note, tags, rPct, rStatus, tsMillis ->
                 viewModel.addManualTransaction(
                     type = type,
@@ -314,11 +346,22 @@ private fun SuijiMainScreen(
                     tags = tags,
                     reimbursePercent = rPct,
                     reimburseStatus = rStatus,
-                    sourceLabel = "AI识图",
-                    timestampMillis = tsMillis
+                    sourceLabel = draft.sourceLabel,
+                    timestampMillis = tsMillis,
+                    ocrBankHint = draft.bankHint,
+                    ocrCardLast4 = draft.cardLast4
                 )
                 viewModel.dismissVisionDraft()
             }
+        )
+    }
+
+    if (visionBatchDrafts.isNotEmpty()) {
+        BatchOcrImportDialog(
+            drafts = visionBatchDrafts,
+            onEditSingle = { picked -> viewModel.openSingleVisionDraftFromBatch(picked) },
+            onImportSelected = { picked -> viewModel.importVisionBatchDrafts(picked) },
+            onDismiss = { viewModel.dismissVisionBatchDrafts() }
         )
     }
 }

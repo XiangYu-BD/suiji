@@ -6,6 +6,7 @@ import com.autoledger.suiji.data.model.RawCaptureEvent
 import com.autoledger.suiji.data.model.TransactionType
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.math.roundToLong
 
@@ -73,19 +74,25 @@ object EventParser {
         "验证码", "校验码", "动态码", "登录确认", "密码重置",
         "已发货", "已签收", "派送中", "快递", "物流", "包裹",
         "优惠券即将过期", "领券", "立减金即将", "签到", "抽奖",
-        "待支付", "待付款", "去付款", "立即支付", "确认付款", "输入密码", "指纹支付",
+        "待支付", "待付款", "去付款", "立即支付", "立即付款", "确认付款", "确认交易",
+        "使用密码", "输入密码", "输入支付密码", "指纹支付", "刷脸支付", "开通免密",
         "本期账单已出", "账单日提醒", "最后还款日提醒", "最低还款", "分期推荐", "额度提升", "临时额度"
     )
+
+    private val promoPaymentPhraseRegex = Regex("""(?:支付成功|付款成功|下单成功)[得领可后享送返]""")
 
     private val accessibilityBrowseOrHistoryKeywords = listOf(
         "再买一单", "删除订单", "申请开票", "闲鱼转卖", "申请售后", "查看物流",
         "跳往搜索页", "我的订单", "全部订单", "待收货", "待评价", "追加评价",
         "加入购物车", "立即购买", "店铺推荐", "猜你喜欢",
-        "账单详情", "历史账单", "全部账单", "按月查看",
+        "历史账单", "全部账单", "按月查看",
+        "松开刷新", "搜索框", "扫一扫", "生活频道",
         "按住 说话", "按住说话", "切换到按住说话", "更多功能按钮"
     )
 
     private val dateInTextRegex = Regex("""(20\d{2})[.\-/年](\d{1,2})[.\-/月](\d{1,2})""")
+    private val dateTimeInTextRegex = Regex("""(20\d{2})[.\-/年](\d{1,2})[.\-/月](\d{1,2})[日\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?""")
+    private val signedDecimalAmountRegex = Regex("""(?<![\dA-Za-z])([+-])\s*[¥￥]?\s*(\d{1,7}(?:,\d{3})*\.\d{2})(?!\d)""")
     private val currencyPriceRegex = Regex("""[¥￥]\s*\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?""")
 
     private val refundKeywords = listOf(
@@ -127,9 +134,16 @@ object EventParser {
         val combined = "${event.title}\n${event.content}".trim()
         if (combined.isBlank()) return null
 
-        // 针对无障碍页面的三道防误触硬闸门（历史订单列表、商品详情页、多商品价格页、历史日期页一律拦截）
+        // 针对无障碍页面的防误触硬闸门：
+        // 例外：微信 / 支付宝单笔「账单详情」页走专用「防重补漏」通道（带精确消费时间、限近 90 天、查重后已记静默补全、漏记弹胶囊手动确认）
         if (event.channel == CaptureChannel.ACCESSIBILITY) {
             if (accessibilityBrowseOrHistoryKeywords.any { combined.contains(it) }) {
+                return null
+            }
+            if (event.packageName in setOf(PKG_ALIPAY, PKG_WECHAT) && combined.contains("账单详情")) {
+                return parseBillDetailBackfill(event, combined)
+            }
+            if (combined.contains("账单详情")) {
                 return null
             }
             if (containsHistoricalDate(combined, event.timestampMillis)) {
@@ -154,7 +168,9 @@ object EventParser {
             val isPureNonFinal = combined.contains("验证码") || combined.contains("校验码") ||
                 combined.contains("待支付") || combined.contains("待付款") ||
                 combined.contains("确认付款") || combined.contains("立即支付") ||
-                combined.contains("输入密码") || combined.contains("本期账单已出")
+                combined.contains("立即付款") || combined.contains("确认交易") ||
+                combined.contains("使用密码") || combined.contains("输入密码") ||
+                combined.contains("刷脸支付") || combined.contains("本期账单已出")
             if (isPureNonFinal || !hasStrongTxnSignal) {
                 return null
             }
@@ -245,17 +261,25 @@ object EventParser {
     }
 
     private fun parseAlipay(event: RawCaptureEvent, combined: String): ParsedEvent? {
-        val isAlipayFinancial = combined.contains("支付成功") ||
-            combined.contains("付款成功") ||
-            combined.contains("支出") ||
-            combined.contains("付款") ||
-            combined.contains("消费") ||
-            combined.contains("退款") ||
-            combined.contains("还款") ||
-            combined.contains("转入") ||
-            combined.contains("转出") ||
-            combined.contains("收款") ||
-            combined.contains("余额宝")
+        val cleanedSignalText = promoPaymentPhraseRegex.replace(combined, "")
+        val isAlipayFinancial = if (event.channel == CaptureChannel.ACCESSIBILITY) {
+            cleanedSignalText.contains("支付成功") ||
+                cleanedSignalText.contains("付款成功") ||
+                cleanedSignalText.contains("退款成功") ||
+                cleanedSignalText.contains("还款成功")
+        } else {
+            cleanedSignalText.contains("支付成功") ||
+                cleanedSignalText.contains("付款成功") ||
+                cleanedSignalText.contains("支出") ||
+                cleanedSignalText.contains("付款") ||
+                cleanedSignalText.contains("消费") ||
+                cleanedSignalText.contains("退款") ||
+                cleanedSignalText.contains("还款") ||
+                cleanedSignalText.contains("转入") ||
+                cleanedSignalText.contains("转出") ||
+                cleanedSignalText.contains("收款") ||
+                cleanedSignalText.contains("余额宝")
+        }
 
         if (!isAlipayFinancial) return null
 
@@ -292,6 +316,105 @@ object EventParser {
         )
     }
 
+    /**
+     * 微信 / 支付宝单笔「账单详情」页专用解析（用于防重补漏 & 补全准确银行卡/商品信息）：
+     * 1. 必须包含精确到分钟的交易时间，且限定在最近 90 天内（避免翻几年前旧账误触发）；
+     * 2. 自动抽取真实消费时间戳，供入库与 ±12 小时同金额防重比对；
+     * 3. 绝不处理多条交易列表页。
+     */
+    private fun parseBillDetailBackfill(event: RawCaptureEvent, combined: String): ParsedEvent? {
+        if (combined.contains("待付款") || combined.contains("待支付") || combined.contains("交易关闭")) return null
+        val dtMatch = dateTimeInTextRegex.find(combined) ?: return null
+        val y = dtMatch.groupValues[1].toIntOrNull() ?: return null
+        val mo = dtMatch.groupValues[2].toIntOrNull() ?: return null
+        val d = dtMatch.groupValues[3].toIntOrNull() ?: return null
+        val hh = dtMatch.groupValues[4].toIntOrNull() ?: return null
+        val mm = dtMatch.groupValues[5].toIntOrNull() ?: return null
+        val ss = dtMatch.groupValues[6].toIntOrNull() ?: 0
+        val zone = ZoneId.systemDefault()
+        val billDateTime = runCatching { LocalDateTime.of(y, mo, d, hh, mm, ss) }.getOrNull() ?: return null
+        val billDate = billDateTime.toLocalDate()
+        val nowDate = Instant.ofEpochMilli(event.timestampMillis).atZone(zone).toLocalDate()
+        if (billDate.isBefore(nowDate.minusDays(90)) || billDate.isAfter(nowDate.plusDays(1))) {
+            return null
+        }
+        val billTsMillis = billDateTime.atZone(zone).toInstant().toEpochMilli()
+
+        // 优先抓账单详情顶部显著的带符号金额（如 -13.90 / +100.00），否则走通用金额提取
+        val signedMatch = signedDecimalAmountRegex.find(combined)
+        val (amountCents, signHint) = if (signedMatch != null) {
+            val sign = signedMatch.groupValues[1]
+            val num = signedMatch.groupValues[2].replace(",", "").toDoubleOrNull()
+            val cents = num?.let { (it * 100.0).roundToLong() }
+            if (cents != null && cents in 1L..500_000_000L) cents to sign else return null
+        } else {
+            val cents = extractAmountCents(combined) ?: return null
+            cents to ""
+        }
+
+        val type = when {
+            repaymentKeywords.any { combined.contains(it) } -> TransactionType.REPAYMENT
+            transferKeywords.any { combined.contains(it) } -> TransactionType.TRANSFER
+            refundKeywords.any { combined.contains(it) } -> TransactionType.REFUND
+            signHint == "+" -> TransactionType.INCOME
+            signHint == "-" -> TransactionType.EXPENSE
+            else -> detectTransactionType(combined) ?: TransactionType.EXPENSE
+        }
+
+        val bank = detectBankName(combined)
+        val last4 = extractCardLast4(combined)
+        val paymentMethod = buildPaymentMethod(combined, bank, last4)
+
+        val isAlipay = event.packageName == PKG_ALIPAY
+        val channelName = if (isAlipay) "支付宝" else "微信支付"
+        val appLabel = if (isAlipay) "支付宝" else "微信"
+
+        val merchant = extractLabeledField(
+            combined,
+            listOf("商户全称", "收款方", "对方账户", "商户", "商家", "交易对象")
+        ).ifBlank {
+            extractBillDetailTopTitle(combined)
+        }
+        val itemSummary = extractLabeledField(
+            combined,
+            listOf("商品说明", "商品", "交易说明", "备注")
+        ).ifBlank { merchant }
+
+        return ParsedEvent(
+            type = type,
+            amountCents = amountCents,
+            paymentChannel = channelName,
+            sourceApp = appLabel,
+            merchant = cleanEntityText(merchant).ifBlank { appLabel },
+            itemSummary = cleanEntityText(itemSummary),
+            paymentMethodDetail = paymentMethod,
+            bankHint = bank,
+            cardLast4 = last4,
+            isOrderDetailSource = itemSummary.isNotBlank(),
+            isBankNoticeSource = !bank.isNullOrBlank() && !last4.isNullOrBlank(),
+            isLowInfoPersonalTransfer = false,
+            dedupKey = "${event.packageName}:BILL_DETAIL:$type:$amountCents:$billDate",
+            eventTimestampMillis = billTsMillis,
+            isBillDetailBackfill = true
+        )
+    }
+
+    private fun extractBillDetailTopTitle(combined: String): String {
+        val skip = setOf("账单详情", "返回", "关闭", "更多", "交易成功", "支付成功", "当前状态", "已完成", "付款方式", "支付方式", "创建时间", "支付时间", "商品说明", "订单号", "商户单号")
+        return combined.lines()
+            .map { it.trim() }
+            .firstOrNull { line ->
+                line.length in 2..28 &&
+                    line !in skip &&
+                    !line.startsWith("-") &&
+                    !line.startsWith("+") &&
+                    !line.contains("¥") &&
+                    !line.contains("￥") &&
+                    !dateInTextRegex.containsMatchIn(line) &&
+                    !Regex("""^\d+(?:\.\d+)?$""").matches(line)
+            }.orEmpty()
+    }
+
     private fun parseCommerceApp(event: RawCaptureEvent, combined: String): ParsedEvent? {
         val platformName = when (event.packageName) {
             PKG_JD -> "京东"
@@ -304,17 +427,18 @@ object EventParser {
         }
 
         // 电商/本地生活 APP：
-        // 无障碍页面只捕捉明确的「支付成功 / 付款成功 / 下单成功 / 退款成功」，绝不认历史订单里的「交易成功 / 实付款 / 已支付」！
+        // 无障碍页面只捕捉明确的「支付成功 / 付款成功 / 下单成功 / 退款成功」（先剔除「支付成功得绿色能量」等促销标语）
+        val cleanedSignalText = promoPaymentPhraseRegex.replace(combined, "")
         val isConfirmedPayment = if (event.channel == CaptureChannel.ACCESSIBILITY) {
-            combined.contains("支付成功") ||
-                combined.contains("付款成功") ||
-                combined.contains("下单成功")
+            cleanedSignalText.contains("支付成功") ||
+                cleanedSignalText.contains("付款成功") ||
+                cleanedSignalText.contains("下单成功")
         } else {
-            combined.contains("支付成功") ||
-                combined.contains("付款成功") ||
-                combined.contains("下单成功") ||
-                combined.contains("已支付") ||
-                combined.contains("交易成功")
+            cleanedSignalText.contains("支付成功") ||
+                cleanedSignalText.contains("付款成功") ||
+                cleanedSignalText.contains("下单成功") ||
+                cleanedSignalText.contains("已支付") ||
+                cleanedSignalText.contains("交易成功")
         }
         val isRefund = refundKeywords.any { combined.contains(it) }
 

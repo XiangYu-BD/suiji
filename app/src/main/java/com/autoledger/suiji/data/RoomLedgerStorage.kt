@@ -104,7 +104,7 @@ class RoomLedgerStorage(private val db: AppDatabase) : LedgerStorage, OrganizerS
     override suspend fun updateCategory(category: CategoryEntity) = db.categoryDao().update(category)
     override suspend fun archiveCategory(id: Long) = db.categoryDao().archive(id)
 
-    suspend fun insertCreditCard(card: CreditCardEntity): Long = db.creditCardDao().insert(card)
+    override suspend fun insertCreditCard(card: CreditCardEntity): Long = db.creditCardDao().insert(card)
     suspend fun updateCreditCard(card: CreditCardEntity) = db.creditCardDao().update(card)
     suspend fun archiveCreditCard(id: Long) = db.creditCardDao().archive(id)
 
@@ -144,7 +144,7 @@ class RoomLedgerStorage(private val db: AppDatabase) : LedgerStorage, OrganizerS
 @kotlinx.serialization.Serializable
 data class BackupPayload(
     val exportedAtMillis: Long = System.currentTimeMillis(),
-    val appVersion: String = "0.2.3",
+    val appVersion: String = com.autoledger.suiji.BuildConfig.VERSION_NAME,
     val categories: List<CategoryEntity> = emptyList(),
     val creditCards: List<CreditCardEntity> = emptyList(),
     val transactions: List<TransactionEntity> = emptyList(),

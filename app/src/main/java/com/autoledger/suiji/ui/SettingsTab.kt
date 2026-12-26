@@ -63,8 +63,10 @@ fun SettingsTab(
     viewModel: MainViewModel,
     permissionHealth: PermissionHealth,
     onRefreshPermissions: () -> Unit,
+    onRequestPostNotifications: () -> Unit,
     onLaunchCsvPicker: () -> Unit,
-    onLaunchXiaomiPicker: () -> Unit
+    onLaunchXiaomiPicker: () -> Unit,
+    onLaunchJsonImportPicker: () -> Unit
 ) {
     val context = LocalContext.current
     val aiFeedback by viewModel.aiTestFeedback.collectAsState()
@@ -78,6 +80,7 @@ fun SettingsTab(
     var showRulesDialog by remember { mutableStateOf(false) }
     var showLogsDialog by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showJsonImportConfirm by remember { mutableStateOf(false) }
     var showLabsSection by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     val brandGuide = remember { PermissionUtils.deviceBrandGuide() }
@@ -148,6 +151,9 @@ fun SettingsTab(
                     }
                     PermissionRow("电池优化白名单（防止后台被杀）", permissionHealth.batteryOptimizationIgnored) {
                         PermissionUtils.openBatteryOptimizationSettings(context)
+                    }
+                    PermissionRow("通知发送（订阅到期提醒与通知栏横幅）", permissionHealth.postNotificationsGranted) {
+                        onRequestPostNotifications()
                     }
                     HorizontalDivider(color = SuijiColors.divider)
                     Text(
@@ -432,6 +438,21 @@ fun SettingsTab(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
+                            onClick = { viewModel.exportAndShareJsonBackup() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("导出完整备份 JSON", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showJsonImportConfirm = true },
+                            enabled = !state.isBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("导入本地 JSON 恢复", fontSize = 12.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
                             onClick = { showRestoreConfirm = true },
                             enabled = !state.isBusy && state.settings.webDav.url.isNotBlank(),
                             modifier = Modifier.weight(1f)
@@ -610,6 +631,28 @@ fun SettingsTab(
             },
             dismissButton = {
                 TextButton(onClick = { showRestoreConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showJsonImportConfirm) {
+        AlertDialog(
+            onDismissRequest = { showJsonImportConfirm = false },
+            title = { Text("确认从本地 JSON 恢复？", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "将读取你选择的 suiji_backup.json（完整备份），并覆盖当前手机上的本地账单、分类、信用卡与订阅记录。建议先导出当前备份留底。",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showJsonImportConfirm = false
+                    onLaunchJsonImportPicker()
+                }) { Text("选择 JSON 文件") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJsonImportConfirm = false }) { Text("取消") }
             }
         )
     }

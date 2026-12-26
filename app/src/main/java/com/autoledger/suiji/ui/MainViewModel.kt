@@ -84,6 +84,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _visionDraft = MutableStateFlow<VisionReceiptDraft?>(null)
     val visionDraft: StateFlow<VisionReceiptDraft?> = _visionDraft.asStateFlow()
 
+    private val _visionBatchDrafts = MutableStateFlow<List<VisionReceiptDraft>>(emptyList())
+    val visionBatchDrafts: StateFlow<List<VisionReceiptDraft>> = _visionBatchDrafts.asStateFlow()
+
     private val _isVisionLoading = MutableStateFlow(false)
     val isVisionLoading: StateFlow<Boolean> = _isVisionLoading.asStateFlow()
 
@@ -132,6 +135,153 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _visionDraft.value = null
     }
 
+    fun dismissVisionBatchDrafts() {
+        _visionBatchDrafts.value = emptyList()
+    }
+
+    fun openSingleVisionDraftFromBatch(draft: VisionReceiptDraft) {
+        _visionBatchDrafts.value = _visionBatchDrafts.value.filterNot { it === draft }
+        _visionDraft.value = draft
+    }
+
+    private suspend fun resolveOrAutoRegisterCardFromOcr(
+        existingCardId: Long?,
+        bankHint: String?,
+        last4: String?
+    ): CreditCardEntity? {
+        val cards = storage.getActiveCreditCards()
+        if (existingCardId != null) {
+            cards.find { it.id == existingCardId }?.let { return it }
+        }
+        val cleanLast4 = last4?.filter(Char::isDigit).orEmpty()
+        if (cleanLast4.length == 4) {
+            cards.firstOrNull { it.last4 == cleanLast4 }?.let { return it }
+        }
+        val cleanBank = bankHint?.trim().orEmpty()
+        if (cleanBank.length >= 2 && cleanLast4.length == 4) {
+            val newCard = CreditCardEntity(
+                bankName = cleanBank,
+                cardName = "${cleanBank}信用卡",
+                last4 = cleanLast4,
+                billingDay = 10,
+                repaymentDay = 28,
+                isDefault = cards.isEmpty(),
+                isArchived = false
+            )
+            val id = storage.insertCreditCard(newCard)
+            if (id > 0L) return newCard.copy(id = id)
+        }
+        return null
+    }
+
+    fun mergeVisionDraftIntoExisting(
+        existingTxId: Long,
+        draft: VisionReceiptDraft,
+        categoryId: Long?,
+        creditCardId: Long?,
+        merchant: String,
+        itemSummary: String,
+        note: String
+    ) {
+        viewModelScope.launch {
+            val orig = storage.getTransactionById(existingTxId)
+            if (orig == null) {
+                toast("未找到原账单，请直接保存为新账单")
+                return@launch
+            }
+            val card = resolveOrAutoRegisterCardFromOcr(creditCardId ?: orig.creditCardId, draft.bankHint, draft.cardLast4)
+            val nextMethod = when {
+                card != null -> card.displayLabel
+                !draft.bankHint.isNullOrBlank() && !draft.cardLast4.isNullOrBlank() -> "${draft.bankHint}信用卡(${draft.cardLast4})"
+                orig.paymentMethodDetail.isNotBlank() -> orig.paymentMethodDetail
+                else -> ""
+            }
+            val nextSources = if (orig.mergedSources.contains(draft.sourceLabel)) {
+                orig.mergedSources
+            } else if (orig.mergedSources.isBlank()) {
+                draft.sourceLabel
+            } else {
+                "${orig.mergedSources} + ${draft.sourceLabel}"
+            }
+            val updated = orig.copy(
+                categoryId = categoryId ?: orig.categoryId,
+                creditCardId = card?.id ?: orig.creditCardId,
+                paymentMethodDetail = nextMethod,
+                merchant = merchant.trim().ifBlank { orig.merchant },
+                itemSummary = itemSummary.trim().ifBlank { orig.itemSummary },
+                note = note.trim().ifBlank { orig.note },
+                mergedSources = nextSources,
+                needsReview = false,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            storage.updateTransaction(updated)
+            _visionDraft.value = null
+            graph.triggerAutoBackupIfEnabled()
+            toast("已合并补全原账单（未重复记账）")
+        }
+    }
+
+    fun importVisionBatchDrafts(drafts: List<VisionReceiptDraft>) {
+        if (drafts.isEmpty()) return
+        viewModelScope.launch {
+            val cats = uiState.value.categories
+            val zone = java.time.ZoneId.systemDefault()
+            val today = java.time.LocalDate.now(zone)
+            val nowTime = java.time.LocalTime.now(zone)
+            var count = 0
+            for (draft in drafts) {
+                val matchedCat = cats.firstOrNull {
+                    !it.isArchived && it.type == draft.type.name && it.name.equals(draft.suggestedCategoryName, ignoreCase = true)
+                } ?: cats.firstOrNull { !it.isArchived && it.type == draft.type.name && it.parentId != null }
+                val parentCat = matchedCat?.parentId?.let { pid -> cats.find { it.id == pid } }
+                val defaultPct = if (draft.type == TransactionType.EXPENSE) {
+                    maxOf(matchedCat?.defaultReimbursePercent ?: 0, parentCat?.defaultReimbursePercent ?: 0)
+                } else 0
+                val reimbCents = if (defaultPct > 0) {
+                    TagAndReimburseHelper.calcReimburseAmountCents(draft.amountCents, defaultPct)
+                } else 0L
+                val rStatus = if (reimbCents > 0L) ReimburseStatus.PENDING else ReimburseStatus.NONE
+                val matchedCard = resolveOrAutoRegisterCardFromOcr(null, draft.bankHint, draft.cardLast4)
+                val pickedDate = draft.transactionDate ?: today
+                val tsMillis = if (pickedDate == today) {
+                    System.currentTimeMillis()
+                } else {
+                    pickedDate.atTime(nowTime).atZone(zone).toInstant().toEpochMilli()
+                }
+                val tags = if (reimbCents > 0L) "#公司报销" else ""
+                val tx = TransactionEntity(
+                    type = draft.type.name,
+                    status = if (draft.type == TransactionType.REPAYMENT || draft.type == TransactionType.TRANSFER) {
+                        TransactionStatus.EXCLUDED.name
+                    } else {
+                        TransactionStatus.NORMAL.name
+                    },
+                    amountCents = draft.amountCents,
+                    categoryId = matchedCat?.id,
+                    creditCardId = matchedCard?.id,
+                    paymentChannel = draft.sourceLabel,
+                    paymentMethodDetail = matchedCard?.displayLabel.orEmpty(),
+                    sourceApp = draft.sourceLabel,
+                    merchant = draft.merchant.trim(),
+                    itemSummary = draft.itemSummary.trim(),
+                    note = draft.note.trim(),
+                    timestampMillis = tsMillis,
+                    needsReview = false,
+                    classificationSource = ClassificationSource.BUILTIN.name,
+                    tags = tags,
+                    reimbursePercent = if (reimbCents > 0L) defaultPct else 0,
+                    reimburseAmountCents = reimbCents,
+                    reimburseStatus = rStatus.name
+                )
+                storage.insertTransaction(tx)
+                count++
+            }
+            _visionBatchDrafts.value = emptyList()
+            graph.triggerAutoBackupIfEnabled()
+            toast("已从截图批量记入 $count 笔账单")
+        }
+    }
+
     fun dismissCsvImportReport() {
         _csvImportReport.value = null
     }
@@ -152,7 +302,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reimbursePercent: Int = 0,
         reimburseStatus: ReimburseStatus = ReimburseStatus.NONE,
         sourceLabel: String = "手动",
-        timestampMillis: Long = System.currentTimeMillis()
+        timestampMillis: Long = System.currentTimeMillis(),
+        ocrBankHint: String? = null,
+        ocrCardLast4: String? = null
     ) {
         viewModelScope.launch {
             val cats = uiState.value.categories
@@ -183,7 +335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val allExtra = if (reimbCents > 0L) autoTags + "#公司报销" else autoTags
             val finalTags = TagAndReimburseHelper.mergeTags(tags, allExtra)
 
-            val card = creditCardId?.let { id -> uiState.value.creditCards.find { it.id == id } }
+            val card = resolveOrAutoRegisterCardFromOcr(creditCardId, ocrBankHint, ocrCardLast4)
             val tx = TransactionEntity(
                 type = type.name,
                 status = if (type == TransactionType.REPAYMENT || type == TransactionType.TRANSFER) {
@@ -193,8 +345,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 amountCents = amountCents,
                 categoryId = categoryId,
-                creditCardId = creditCardId,
-                paymentChannel = if (sourceLabel == "AI识图") "AI识图" else "手动记账",
+                creditCardId = card?.id ?: creditCardId,
+                paymentChannel = if (sourceLabel.contains("识图")) sourceLabel else "手动记账",
                 paymentMethodDetail = card?.displayLabel.orEmpty(),
                 sourceApp = sourceLabel,
                 merchant = merchant.trim(),
@@ -230,7 +382,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reimbursePercent: Int,
         reimburseAmountCents: Long,
         reimburseStatus: ReimburseStatus,
-        timestampMillis: Long = original.timestampMillis
+        timestampMillis: Long = original.timestampMillis,
+        paymentMethodDetail: String? = null
     ) {
         viewModelScope.launch {
             val card = creditCardId?.let { id -> uiState.value.creditCards.find { it.id == id } }
@@ -245,11 +398,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 tags,
                 if (cleanReimbStatus != ReimburseStatus.NONE) listOf("#公司报销") else emptyList()
             )
+            val finalMethodDetail = paymentMethodDetail?.trim()
+                ?: card?.displayLabel
+                ?: original.paymentMethodDetail
             val updated = original.copy(
                 amountCents = amountCents,
                 categoryId = categoryId,
                 creditCardId = creditCardId,
-                paymentMethodDetail = card?.displayLabel ?: original.paymentMethodDetail,
+                paymentMethodDetail = finalMethodDetail,
                 merchant = merchant.trim(),
                 itemSummary = itemSummary.trim(),
                 note = note.trim(),
@@ -591,21 +747,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun recognizeReceiptImage(uri: Uri) {
+        recognizeReceiptImages(listOf(uri))
+    }
+
+    fun recognizeReceiptImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             _isVisionLoading.value = true
             val settings = settingsRepo.current().ai
             val cats = storage.getActiveCategories()
-            val result = graph.receiptVisionClient.recognizeFromUri(
-                context = getApplication(),
-                imageUri = uri,
-                settings = settings,
-                categories = cats
-            )
+            val rules = storage.getCategoryRules()
+            val collected = mutableListOf<VisionReceiptDraft>()
+            var lastError: String? = null
+            for (uri in uris) {
+                val result = graph.receiptVisionClient.recognizeBatchOfflineFirst(
+                    context = getApplication(),
+                    imageUri = uri,
+                    settings = settings,
+                    categories = cats,
+                    rules = rules,
+                    classifier = graph.classifier
+                )
+                result.onSuccess { drafts ->
+                    collected.addAll(drafts)
+                }.onFailure { err ->
+                    lastError = err.message
+                }
+            }
             _isVisionLoading.value = false
-            result.onSuccess { draft ->
-                _visionDraft.value = draft
-            }.onFailure { err ->
-                toast("AI 识图失败：${err.message}")
+            if (collected.isNotEmpty()) {
+                val zone = java.time.ZoneId.systemDefault()
+                val today = java.time.LocalDate.now(zone)
+                val existingTx = storage.getAllTransactions()
+                val annotated = collected.map { draft ->
+                    val targetDate = draft.transactionDate ?: today
+                    val dup = existingTx.firstOrNull { tx ->
+                        tx.type == draft.type.name &&
+                            tx.amountCents == draft.amountCents &&
+                            kotlin.math.abs(
+                                java.time.temporal.ChronoUnit.DAYS.between(
+                                    java.time.Instant.ofEpochMilli(tx.timestampMillis).atZone(zone).toLocalDate(),
+                                    targetDate
+                                )
+                            ) <= 1L
+                    }
+                    if (dup != null) {
+                        val dDate = java.time.Instant.ofEpochMilli(dup.timestampMillis).atZone(zone).toLocalDate()
+                        draft.copy(
+                            duplicateTxId = dup.id,
+                            duplicateSummary = "$dDate · ${dup.displayTitle} · ${com.autoledger.suiji.data.model.formatYuan(dup.amountCents)}"
+                        )
+                    } else {
+                        draft
+                    }
+                }
+                if (annotated.size == 1) {
+                    _visionDraft.value = annotated.first()
+                } else {
+                    _visionBatchDrafts.value = annotated
+                }
+            } else {
+                toast("识图失败：${lastError ?: "未识别到有效金额"}")
             }
         }
     }
@@ -849,6 +1051,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ctx.startActivity(Intent.createChooser(shareIntent, "导出随记账单 CSV").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }.onFailure {
                 toast("导出失败：${it.message}")
+            }
+        }
+    }
+
+    fun exportAndShareJsonBackup() {
+        viewModelScope.launch {
+            runCatching {
+                val (jsonFile, _) = graph.webDavBackupManager.exportLocalFiles()
+                val ctx = getApplication<Application>()
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", jsonFile)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(Intent.createChooser(shareIntent, "导出随记完整备份 JSON").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                toast("备份导出失败：${it.message}")
+            }
+        }
+    }
+
+    fun importJsonBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            busyFlow.value = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                        it.bufferedReader(Charsets.UTF_8).readText()
+                    }.orEmpty()
+                    if (raw.isBlank()) error("所选 JSON 文件为空")
+                    val parser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                    val payload = parser.decodeFromString<com.autoledger.suiji.data.BackupPayload>(raw)
+                    if (payload.transactions.isEmpty() && payload.categories.isEmpty()) {
+                        error("未在 JSON 中找到有效的随记账单或分类数据")
+                    }
+                    storage.restoreFromBackup(payload)
+                    "已从本地 JSON 恢复 ${payload.transactions.size} 笔账单、${payload.categories.size} 个分类、${payload.creditCards.size} 张信用卡、${payload.subscriptions.size} 条订阅"
+                }
+            }
+            busyFlow.value = false
+            result.onSuccess { msg ->
+                graph.triggerAutoBackupIfEnabled()
+                _csvImportReport.value = "本地备份恢复成功！\n$msg"
+            }.onFailure { err ->
+                _csvImportReport.value = "本地 JSON 恢复失败：${err.message}"
             }
         }
     }

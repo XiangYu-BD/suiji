@@ -1118,8 +1118,8 @@ fun ReportsTab(
             cards = state.creditCards,
             onDismiss = { editingTx = null },
             onCreateCategory = { viewModel.saveCategory(it) },
-            onSave = { catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis ->
-                viewModel.updateTransaction(tx, catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis)
+            onSave = { catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis, methodDetail ->
+                viewModel.updateTransaction(tx, catId, cardId, merchant, item, note, cents, excluded, tags, rPct, rCents, rStatus, tsMillis, methodDetail)
                 editingTx = null
             },
             onRecordRefund = { refundCents, note ->
