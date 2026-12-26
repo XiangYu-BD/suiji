@@ -1,0 +1,233 @@
+package com.autoledger.suiji
+
+import com.autoledger.suiji.capture.EventParser
+import com.autoledger.suiji.data.db.AppDatabase
+import com.autoledger.suiji.data.db.CaptureLogEntity
+import com.autoledger.suiji.data.db.CategoryEntity
+import com.autoledger.suiji.data.db.CategoryRuleEntity
+import com.autoledger.suiji.data.db.CreditCardEntity
+import com.autoledger.suiji.data.db.TransactionEntity
+import com.autoledger.suiji.data.model.AiSettings
+import com.autoledger.suiji.data.model.CaptureChannel
+import com.autoledger.suiji.data.model.CaptureOutcome
+import com.autoledger.suiji.data.model.ClassificationSource
+import com.autoledger.suiji.data.model.RawCaptureEvent
+import com.autoledger.suiji.data.model.TransactionStatus
+import com.autoledger.suiji.data.model.TransactionType
+import com.autoledger.suiji.domain.LedgerStorage
+import com.autoledger.suiji.domain.LlmClassificationReply
+import com.autoledger.suiji.domain.LlmClassifierClient
+import com.autoledger.suiji.domain.SmartClassifier
+import com.autoledger.suiji.domain.TransactionIngestionEngine
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+private class InMemoryLedgerStorage : LedgerStorage {
+    val categories = AppDatabase.defaultCategories().mapIndexed { idx, c -> c.copy(id = idx + 1L) }.toMutableList()
+    val cards = mutableListOf(
+        CreditCardEntity(id = 1L, bankName = "招商银行", cardName = "招行信用卡", last4 = "1234", billingDay = 10, repaymentDay = 28)
+    )
+    val rules = mutableListOf<CategoryRuleEntity>()
+    val transactions = mutableListOf<TransactionEntity>()
+    val logs = mutableListOf<CaptureLogEntity>()
+    private var nextTxId = 1L
+    private var nextRuleId = 1L
+
+    override suspend fun getActiveCategories(): List<CategoryEntity> = categories
+    override suspend fun getActiveCreditCards(): List<CreditCardEntity> = cards
+    override suspend fun getCategoryRules(): List<CategoryRuleEntity> = rules.toList()
+    override suspend fun incrementRuleHit(rule: CategoryRuleEntity) {
+        val i = rules.indexOfFirst { it.id == rule.id }
+        if (i >= 0) rules[i] = rules[i].copy(hitCount = rules[i].hitCount + 1)
+    }
+
+    override suspend fun upsertRule(pattern: String, categoryId: Long, creditCardId: Long?) {
+        val i = rules.indexOfFirst { it.pattern == pattern }
+        if (i >= 0) {
+            rules[i] = rules[i].copy(categoryId = categoryId, hitCount = rules[i].hitCount + 1)
+        } else {
+            rules.add(CategoryRuleEntity(id = nextRuleId++, pattern = pattern, categoryId = categoryId, creditCardId = creditCardId))
+        }
+    }
+
+    override suspend fun findRecentSameAmount(amountCents: Long, type: String, minTime: Long, maxTime: Long): List<TransactionEntity> {
+        return transactions.filter {
+            it.amountCents == amountCents && it.type == type && it.timestampMillis in minTime..maxTime
+        }.sortedByDescending { it.timestampMillis }
+    }
+
+    override suspend fun findRefundCandidates(sinceMillis: Long, minRemainingCents: Long): List<TransactionEntity> {
+        return transactions.filter {
+            it.type == TransactionType.EXPENSE.name &&
+                it.status in setOf(TransactionStatus.NORMAL.name, TransactionStatus.PARTIALLY_REFUNDED.name) &&
+                it.timestampMillis >= sinceMillis &&
+                it.remainingRefundableCents >= minRemainingCents
+        }.sortedByDescending { it.timestampMillis }
+    }
+
+    override suspend fun getTransactionById(id: Long): TransactionEntity? = transactions.find { it.id == id }
+    override suspend fun insertTransaction(entity: TransactionEntity): Long {
+        val id = nextTxId++
+        transactions.add(entity.copy(id = id))
+        return id
+    }
+
+    override suspend fun updateTransaction(entity: TransactionEntity) {
+        val i = transactions.indexOfFirst { it.id == entity.id }
+        if (i >= 0) transactions[i] = entity
+    }
+
+    override suspend fun insertCaptureLog(log: CaptureLogEntity) {
+        logs.add(log)
+    }
+}
+
+private class FakeLlmClient(private val reply: LlmClassificationReply? = null) : LlmClassifierClient {
+    var calls = 0
+    override suspend fun classify(
+        settings: AiSettings,
+        categories: List<CategoryEntity>,
+        merchant: String,
+        itemSummary: String,
+        sourceApp: String,
+        paymentChannel: String,
+        amountYuan: String
+    ): LlmClassificationReply? {
+        calls++
+        return reply
+    }
+
+    override suspend fun testConnection(settings: AiSettings): Result<String> = Result.success("OK")
+}
+
+class TransactionIngestionEngineTest {
+
+    @Test
+    fun crossSourceMergeJdAndBankWeChatNoticeIntoSingleTransaction() = runTest {
+        val storage = InMemoryLedgerStorage()
+        val llm = FakeLlmClient()
+        val engine = TransactionIngestionEngine(storage, SmartClassifier(llm)) { AiSettings(enabled = false) }
+        val baseTime = 1_760_000_000_000L
+
+        // 1. 京东付款成功页抓到商品名
+        val r1 = engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.ACCESSIBILITY,
+                packageName = EventParser.PKG_JD,
+                appName = "京东",
+                title = "支付成功",
+                content = "支付成功\n商品：扫地机器人配件滤网\n实付：¥116.00",
+                timestampMillis = baseTime
+            )
+        )
+        assertEquals(CaptureOutcome.CREATED, r1.outcome)
+        assertEquals(1, storage.transactions.size)
+
+        // 2. 2秒后招行公众号推送到达，补全信用卡尾号1234并合并而非重复建账
+        val r2 = engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.NOTIFICATION,
+                packageName = EventParser.PKG_WECHAT,
+                appName = "微信",
+                title = "招商银行信用卡",
+                content = "您尾号1234的招商银行信用卡消费人民币116.00元，交易商户：京东商城。",
+                timestampMillis = baseTime + 2_000L
+            )
+        )
+        assertEquals(CaptureOutcome.MERGED, r2.outcome)
+        assertEquals(1, storage.transactions.size)
+
+        val merged = storage.transactions.first()
+        assertEquals(1L, merged.creditCardId)
+        assertEquals("扫地机器人配件滤网", merged.itemSummary)
+        assertEquals(11600L, merged.netExpenseCents)
+    }
+
+    @Test
+    fun fullAndPartialRefundAutomaticallyOffsetsOriginalExpense() = runTest {
+        val storage = InMemoryLedgerStorage()
+        val engine = TransactionIngestionEngine(storage, SmartClassifier(FakeLlmClient())) { AiSettings(enabled = false) }
+        val t0 = 1_760_000_000_000L
+
+        engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.NOTIFICATION,
+                packageName = EventParser.PKG_WECHAT,
+                appName = "微信",
+                title = "招商银行信用卡",
+                content = "您尾号1234的招商银行信用卡消费人民币100.00元，交易商户：山姆会员商店。",
+                timestampMillis = t0
+            )
+        )
+        assertEquals(10000L, storage.transactions.first().netExpenseCents)
+
+        // 部分退款 30 元
+        val partial = engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.NOTIFICATION,
+                packageName = EventParser.PKG_WECHAT,
+                appName = "微信",
+                title = "微信支付",
+                content = "微信支付退款通知\n退款金额：¥30.00\n退款商户：山姆会员商店\n退回招商银行信用卡(1234)",
+                timestampMillis = t0 + 3600_000L
+            )
+        )
+        assertEquals(CaptureOutcome.REFUND_MATCHED, partial.outcome)
+        val afterPartial = storage.transactions.first()
+        assertEquals(TransactionStatus.PARTIALLY_REFUNDED.name, afterPartial.status)
+        assertEquals(7000L, afterPartial.netExpenseCents)
+
+        // 再退剩余 70 元 -> 变更为全额退款，净支出为 0
+        val rest = engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.NOTIFICATION,
+                packageName = EventParser.PKG_WECHAT,
+                appName = "微信",
+                title = "微信支付",
+                content = "微信支付退款通知\n退款金额：¥70.00\n退款商户：山姆会员商店\n退回招商银行信用卡(1234)",
+                timestampMillis = t0 + 7200_000L
+            )
+        )
+        assertEquals(CaptureOutcome.REFUND_MATCHED, rest.outcome)
+        val afterFull = storage.transactions.first()
+        assertEquals(TransactionStatus.FULLY_REFUNDED.name, afterFull.status)
+        assertEquals(0L, afterFull.netExpenseCents)
+    }
+
+    @Test
+    fun learnedUserRuleSkipsLlmAndClassifiesImmediately() = runTest {
+        val storage = InMemoryLedgerStorage()
+        val llm = FakeLlmClient(LlmClassificationReply("餐饮美食", 0.9f))
+        val engine = TransactionIngestionEngine(storage, SmartClassifier(llm)) {
+            AiSettings(enabled = true, apiKey = "sk-test")
+        }
+
+        val apiIdx = storage.categories.indexOfFirst { it.name == "API充值" }
+        // 通用默认报销为 0%；此处模拟用户自行把「API充值」设为 50% 默认公司报销
+        assertEquals(0, storage.categories[apiIdx].defaultReimbursePercent)
+        val apiCat = storage.categories[apiIdx].copy(defaultReimbursePercent = 50)
+        storage.categories[apiIdx] = apiCat
+        storage.upsertRule("deepseek", apiCat.id, null)
+
+        val res = engine.ingest(
+            RawCaptureEvent(
+                channel = CaptureChannel.NOTIFICATION,
+                packageName = EventParser.PKG_ALIPAY,
+                appName = "支付宝",
+                title = "支付宝通知",
+                content = "你有一笔支出3000.00元，收款方：deepseek",
+                timestampMillis = 1_760_000_000_000L
+            )
+        )
+        assertNotNull(res.transaction)
+        assertEquals(apiCat.id, res.transaction!!.categoryId)
+        assertEquals(ClassificationSource.RULE.name, res.transaction!!.classificationSource)
+        assertEquals(0, llm.calls) // 0 token!
+        // 验证分类默认 50% 待报销生效：账面 3000（信用卡应还），个人净支出 1500
+        assertEquals(300000L, res.transaction!!.netExpenseCents)
+        assertEquals(150000L, res.transaction!!.personalNetExpenseCents)
+        assertEquals(150000L, res.transaction!!.pendingReimburseCents)
+    }
+}

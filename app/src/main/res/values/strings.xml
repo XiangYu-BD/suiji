@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">随记</string>
+    <string name="notification_service_label">随记自动记账通知监听</string>
+    <string name="accessibility_service_label">随记自动记账页面识别</string>
+    <string name="accessibility_service_description">仅用于识别微信、支付宝、京东、淘宝、美团等付款完成页的消费金额、商品摘要与付款方式，自动完成记账与跨源去重。数据仅保存在你的本地设备或你配置的私有 NAS。</string>
+    <string name="widget_summary_description">随记桌面小组件：实时显示今日与本月净支出、已冲抵退款，并支持一键记一笔。</string>
+</resources>
