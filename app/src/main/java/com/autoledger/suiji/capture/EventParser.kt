@@ -673,12 +673,21 @@ object EventParser {
     }
 
     private fun extractCommerceItemFallback(text: String, platform: String): String {
-        val navNoise = listOf("跳往搜索页", "搜索", "全部", "更多", "筛选", "我的订单", "查看订单", "返回", "完成", "实付", "支付成功", "付款成功")
+        val navAndPromoNoise = listOf(
+            "跳往搜索页", "搜索", "全部", "更多", "筛选", "我的订单", "查看订单", "回首页",
+            "返回", "完成", "实付", "支付成功", "付款成功", "下单成功",
+            "优惠", "金券", "礼券", "代金券", "满减", "神券", "专享", "补贴", "红包",
+            "抽抽乐", "抽奖", "抽中", "恭喜你", "奖励", "奖品", "试用领取", "立即使用",
+            "立即领取", "立即抢", "京豆", "省钱卡", "能量", "预计", "送达", "点击",
+            "可前往", "活动规则", "晒单有礼", "超级补贴", "新年购物季", "自营"
+        )
+        val promoRegex = Regex("""(?:满\s*\d+(?:\.\d+)?\s*减\s*\d+|^\d+(?:\.\d+)?元.*券|到手\s*\d|^\d+件$)""")
         val lines = text.split("\n")
             .map { it.trim() }
             .filter { line ->
                 line.length in 4..44 &&
-                    navNoise.none { line.contains(it) } &&
+                    navAndPromoNoise.none { line.contains(it) } &&
+                    !promoRegex.containsMatchIn(line) &&
                     !line.contains("¥") &&
                     !line.contains("￥") &&
                     !line.equals(platform, ignoreCase = true)

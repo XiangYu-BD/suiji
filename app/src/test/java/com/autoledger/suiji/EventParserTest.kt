@@ -177,5 +177,18 @@ class EventParserTest {
             content = "松开刷新\n杭州\n晴 4℃\n搜索框\n你有一笔13.90元的支出"
         )
         assertNull(EventParser.parse(alipayHomeFeed))
+
+        // 京东支付成功页下的促销优惠券/抽奖文案（如「12元宝藏金券」「满3.1减3」）绝不能污染商品摘要
+        val jdPaySuccessWithPromo = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_JD,
+            appName = "京东",
+            title = "支付成功",
+            content = "支付成功\n京东支付¥12.5，共优惠¥0.1\n查看订单\n12元宝藏金券\n下单抽抽乐\n满5.01减5元"
+        )
+        val parsedJd = EventParser.parse(jdPaySuccessWithPromo)
+        assertNotNull(parsedJd)
+        assertEquals(1250L, parsedJd!!.amountCents)
+        assertEquals("", parsedJd.itemSummary)
     }
 }

@@ -51,6 +51,7 @@ class TransactionIngestionEngine(
 
     companion object {
         const val CROSS_SOURCE_MERGE_WINDOW_MS = 180_000L          // ±3 分钟跨 APP 合并窗口
+        const val STALE_PAGE_DEDUP_WINDOW_MS = 2L * 3600 * 1000L   // 同源无障碍支付完成页防重窗口（2 小时内切回同一停留页不重复记）
         const val BILL_DETAIL_DEDUP_WINDOW_MS = 12L * 3600 * 1000L // 账单详情页补漏：±12 小时同金额防重窗口
         const val SAME_SOURCE_DEDUP_WINDOW_MS = 20_000L            // 同来源 20 秒内去重
         const val REFUND_LOOKBACK_DAYS_MS = 45L * 24 * 60 * 60 * 1000L
@@ -85,7 +86,36 @@ class TransactionIngestionEngine(
             "${parsed.sourceApp}(${if (event.channel.name == "ACCESSIBILITY") "页面" else "通知"})"
         }
         val effectiveTimestampMillis = parsed.eventTimestampMillis ?: event.timestampMillis
+        val isStaleCheckAccessibility = event.channel == com.autoledger.suiji.data.model.CaptureChannel.ACCESSIBILITY && !parsed.isBillDetailBackfill
         val mergeWindowMs = if (parsed.isBillDetailBackfill) BILL_DETAIL_DEDUP_WINDOW_MS else CROSS_SOURCE_MERGE_WINDOW_MS
+
+        // 0. 针对无障碍支付完成页的长窗防重：防止京东/淘宝等停留在「支付成功」页，切回 App 时超过 3 分钟又重复记一笔
+        if (isStaleCheckAccessibility) {
+            val staleSameSource = storage.findRecentSameAmount(
+                amountCents = parsed.amountCents,
+                type = parsed.type.name,
+                minTime = effectiveTimestampMillis - STALE_PAGE_DEDUP_WINDOW_MS,
+                maxTime = effectiveTimestampMillis + CROSS_SOURCE_MERGE_WINDOW_MS
+            ).firstOrNull { prev ->
+                prev.dedupFingerprint == parsed.dedupKey || prev.mergedSources.contains(sourceTag)
+            }
+            if (staleSameSource != null) {
+                storage.insertCaptureLog(
+                    CaptureLogEntity(
+                        timestampMillis = event.timestampMillis,
+                        channel = event.channel.name,
+                        packageName = event.packageName,
+                        appName = event.appName,
+                        title = sanitizedTitle,
+                        content = sanitizedContent,
+                        outcome = CaptureOutcome.IGNORED.name,
+                        detail = "2小时内同源支付成功页重复停留，已防重(#${staleSameSource.id})",
+                        transactionId = staleSameSource.id
+                    )
+                )
+                return@withLock IngestionResult(CaptureOutcome.IGNORED, transaction = staleSameSource, detail = "同源页面防重")
+            }
+        }
 
         // 1. 检查同金额同类型记录（实时采集用 ±3 分钟；账单详情补漏用原交易时间 ±12 小时防重）
         val recentMatches = storage.findRecentSameAmount(
@@ -707,9 +737,10 @@ class TransactionIngestionEngine(
 
     suspend fun learnRuleFromUserEdit(tx: TransactionEntity, newCategoryId: Long, creditCardId: Long? = tx.creditCardId) {
         val generic = setOf("消费", "支出", "付款", "京东", "淘宝", "美团", "拼多多", "微信支付", "支付宝", "手动记账", "银行通知", "银行公众号")
+        val promoNoise = listOf("券", "红包", "补贴", "优惠", "抽抽乐", "抽奖", "奖励", "奖品", "满减", "活动")
         val pattern = when {
-            tx.merchant.isNotBlank() && tx.merchant !in generic -> tx.merchant.trim()
-            tx.itemSummary.isNotBlank() && tx.itemSummary !in generic -> tx.itemSummary.trim().take(16)
+            tx.merchant.isNotBlank() && tx.merchant !in generic && promoNoise.none { tx.merchant.contains(it) } -> tx.merchant.trim()
+            tx.itemSummary.isNotBlank() && tx.itemSummary !in generic && promoNoise.none { tx.itemSummary.contains(it) } -> tx.itemSummary.trim().take(16)
             else -> return
         }
         if (pattern.length < 2) return

@@ -321,4 +321,35 @@ class TransactionIngestionEngineTest {
         assertEquals(storage.cards.first().id, updatedToday.creditCardId)
         assertEquals("农业银行信用卡(6789)", updatedToday.paymentMethodDetail)
     }
+
+    @Test
+    fun returningToStaleJdPaySuccessPageAfter22MinutesDoesNotDuplicateOrLearnPromoRule() = runTest {
+        val storage = InMemoryLedgerStorage()
+        val llm = FakeLlmClient(null)
+        val engine = TransactionIngestionEngine(storage, SmartClassifier(llm)) { AiSettings(enabled = false) }
+
+        val t0 = 1_760_000_000_000L
+        val jdEvent = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_JD,
+            appName = "京东",
+            title = "支付成功",
+            content = "支付成功\n京东支付¥12.5，共优惠¥0.1\n查看订单\n12元宝藏金券",
+            timestampMillis = t0
+        )
+
+        val first = engine.ingest(jdEvent)
+        assertEquals(CaptureOutcome.CREATED, first.outcome)
+        assertEquals(1, storage.transactions.size)
+
+        // 22 分钟后切回仍停留在后台的同一张京东「支付成功」页 -> 绝不重复创建！
+        val revisit = engine.ingest(jdEvent.copy(timestampMillis = t0 + 22 * 60_000L))
+        assertEquals(CaptureOutcome.IGNORED, revisit.outcome)
+        assertEquals(1, storage.transactions.size)
+
+        // 确认学习规则会拒绝把含「券/补贴/优惠」的促销文案写入永久分类规则
+        val dirtyTx = storage.transactions.first().copy(itemSummary = "12元宝藏金券")
+        engine.learnRuleFromUserEdit(dirtyTx, storage.categories.first().id)
+        assertEquals(0, storage.rules.size)
+    }
 }

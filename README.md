@@ -55,7 +55,7 @@
 需要 **JDK 17** 与 **Android SDK 35**：
 
 ```bash
-# 运行全部 31 项单元测试并编译 Debug 包
+# 运行全部 32 项单元测试并编译 Debug 包
 ./gradlew testDebugUnitTest assembleDebug
 
 # 编译 R8 瘦身 Release 包（约 8.4 MB，含离线中文 OCR 模型）

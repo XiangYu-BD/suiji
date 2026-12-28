@@ -10,7 +10,8 @@ import com.autoledger.suiji.data.model.RawCaptureEvent
 class SuijiAccessibilityService : AccessibilityService() {
 
     private var lastProcessedTime = 0L
-    private var lastContentHash = 0
+    // 记录最近已处理过的「支付完成页」页面内容指纹 -> 时间戳（6 小时内切回停留在后台的同一张支付成功页绝不重复触发）
+    private val recentProcessedPageHashes = LinkedHashMap<Int, Long>()
 
     // 仅认真正的「即时付款/退款完成页」强信号；坚决不认历史订单页常见的「交易成功 / 实付款 / 已支付」
     private val triggerKeywords = listOf(
@@ -18,12 +19,12 @@ class SuijiAccessibilityService : AccessibilityService() {
         "退款成功", "退款到账", "还款成功", "信用卡还款成功"
     )
 
-    // 浏览商品页、购物车、历史订单列表/详情页、微信聊天框特征词：出现即一票否决，严防误弹
+    // 浏览商品页、购物车、历史订单列表页、微信聊天框特征词：出现即一票否决，严防误弹
     private val rejectPageKeywords = listOf(
         "再买一单", "删除订单", "申请开票", "闲鱼转卖", "申请售后", "查看物流",
         "跳往搜索页", "我的订单", "全部订单", "待收货", "待评价", "追加评价",
         "加入购物车", "立即购买", "领券购买", "店铺推荐", "猜你喜欢",
-        "账单详情", "历史账单", "全部账单", "按月查看",
+        "历史账单", "全部账单", "按月查看",
         "按住 说话", "按住说话", "切换到按住说话", "更多功能按钮", "表情"
     )
 
@@ -45,17 +46,29 @@ class SuijiAccessibilityService : AccessibilityService() {
         if (texts.isEmpty()) return
         val mergedText = texts.distinct().joinToString("\n")
 
-        // 闸门 1：必须包含即时付款/退款完成强信号
-        if (triggerKeywords.none { mergedText.contains(it) }) return
+        val isWeChatOrAlipayBillDetail =
+            pkg in setOf(EventParser.PKG_ALIPAY, EventParser.PKG_WECHAT) &&
+                mergedText.contains("账单详情")
+
+        // 闸门 1：必须包含即时付款/退款完成强信号（或微信/支付宝单笔账单详情补漏）
+        if (!isWeChatOrAlipayBillDetail && triggerKeywords.none { mergedText.contains(it) }) return
 
         // 闸门 2：命中商品详情/历史订单/搜索页特征词 -> 一票否决
         if (rejectPageKeywords.any { mergedText.contains(it) }) return
+        if (!isWeChatOrAlipayBillDetail && mergedText.contains("账单详情")) return
 
-        val hash = "$pkg:${mergedText.take(240)}".hashCode()
-        if (hash == lastContentHash && now - lastProcessedTime < 8_000L) return
+        // 闸门 3：页面指纹长窗防重（停留在后台的支付成功页，切出去再回来 6 小时内绝不重复抓）
+        val pageFingerprint = "$pkg:${mergedText.take(260)}".hashCode()
+        val dedupWindowMs = if (isWeChatOrAlipayBillDetail) 12_000L else 6L * 3600 * 1000L
+        val prevTs = recentProcessedPageHashes[pageFingerprint]
+        if (prevTs != null && now - prevTs < dedupWindowMs) return
 
         lastProcessedTime = now
-        lastContentHash = hash
+        recentProcessedPageHashes[pageFingerprint] = now
+        if (recentProcessedPageHashes.size > 60) {
+            val oldestKey = recentProcessedPageHashes.keys.firstOrNull()
+            if (oldestKey != null) recentProcessedPageHashes.remove(oldestKey)
+        }
 
         val title = texts.firstOrNull().orEmpty()
         val appName = resolveAppName(pkg)
