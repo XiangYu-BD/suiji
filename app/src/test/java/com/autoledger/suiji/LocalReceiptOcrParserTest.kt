@@ -118,4 +118,59 @@ class LocalReceiptOcrParserTest {
         assertEquals(10760L, item.amountCents)
         assertEquals(LocalDate.of(2026, 12, 24), item.transactionDate)
     }
+
+    @Test
+    fun parseJdWalletBillDetailScreenshotIgnoringStatusBarAndPromo() {
+        val ocr = """
+            17:01 65.2 KB/s 5G 5G 73
+            账单详情
+            京东平台商户
+            -197.77
+            交易成功
+            支付方式 农业银行信用卡 (1234) >
+            创建时间 2026-12-28 16:59:07
+            总订单编号 3726438012340001
+            商户单号 14083512612281659060210233000
+            服务详情 共1笔订单
+            意尔康爸爸鞋冬季加绒保暖男士棉鞋户... >
+            共1件 | 正在出库 | 订单编号：3726438012340001
+            体验福有余 领¥10补贴 >
+            其他服务
+            账单分类 鞋服箱包
+            收支统计 了解本月收支情况 >
+        """.trimIndent()
+
+        val list = LocalReceiptOcrParser.parseReceipts(ocr, LocalDate.of(2026, 12, 28))
+        assertEquals(1, list.size)
+        val item = list.first()
+        assertEquals(TransactionType.EXPENSE, item.type)
+        assertEquals(19777L, item.amountCents)
+        assertEquals("京东", item.merchant)
+        assertEquals("意尔康爸爸鞋冬季加绒保暖男士棉鞋户...", item.itemSummary)
+        assertEquals("1234", item.cardLast4)
+        assertEquals("农业银行信用卡(1234)", item.paymentMethodDetail)
+        assertEquals(LocalDate.of(2026, 12, 28), item.transactionDate)
+        assertEquals(java.time.LocalTime.of(16, 59, 7), item.transactionTime)
+        assertEquals("鞋服箱包", item.categoryHint)
+    }
+
+    @Test
+    fun ignoreStatusBarClockAndSpeedAsMerchantFallback() {
+        val ocr = """
+            23:49 13.8
+            账单详情
+            山姆会员商店
+            -134.05
+            交易时间 2026-12-19 18:50:49
+            支付方式 农业银行储蓄卡 (4321)
+        """.trimIndent()
+
+        val list = LocalReceiptOcrParser.parseReceipts(ocr, LocalDate.of(2026, 12, 28))
+        assertEquals(1, list.size)
+        val item = list.first()
+        assertEquals("山姆会员商店", item.merchant)
+        assertEquals("4321", item.cardLast4)
+        assertEquals("农业银行储蓄卡(4321)", item.paymentMethodDetail)
+        assertEquals(java.time.LocalTime.of(18, 50, 49), item.transactionTime)
+    }
 }

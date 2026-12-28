@@ -26,7 +26,8 @@ class LocalOcrRecognizer {
 
     suspend fun extractTextLines(context: Context, imageUri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val bitmap = decodeScaledBitmap(context, imageUri, maxSide = 1920)
+            val bitmap = decodeScaledBitmap(context, imageUri, maxShortSide = 1440, maxLongSide = 2880)
+            val imgHeight = bitmap.height
             try {
                 val inputImage = InputImage.fromBitmap(bitmap, 0)
                 val visionText = suspendCancellableCoroutine { cont ->
@@ -39,10 +40,19 @@ class LocalOcrRecognizer {
                         }
                 }
 
-                // 收集全部识别行，按屏幕从上到下排序，并将同一水平行（如左侧商户 + 右侧金额）合并
+                // 收集全部识别行，剔除顶部系统状态栏区域（时间/网速/5G/电量）并按屏幕从上到下排序，合并同一水平行
+                val statusBarCutY = if (imgHeight >= 1000) (imgHeight * 0.045f).toInt() else 0
                 val allLines = visionText.textBlocks
                     .flatMap { it.lines }
-                    .filter { it.text.isNotBlank() }
+                    .filter { line ->
+                        val t = line.text.trim()
+                        if (t.isBlank()) return@filter false
+                        val bottom = line.boundingBox?.bottom ?: Int.MAX_VALUE
+                        if (statusBarCutY > 0 && bottom <= statusBarCutY) {
+                            return@filter false
+                        }
+                        true
+                    }
 
                 if (allLines.isEmpty()) return@runCatching ""
 
@@ -79,7 +89,12 @@ class LocalOcrRecognizer {
         }
     }
 
-    private fun decodeScaledBitmap(context: Context, uri: Uri, maxSide: Int): Bitmap {
+    private fun decodeScaledBitmap(
+        context: Context,
+        uri: Uri,
+        maxShortSide: Int,
+        maxLongSide: Int
+    ): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, bounds)
@@ -89,7 +104,8 @@ class LocalOcrRecognizer {
         var sampleSize = 1
         if (origW > 0 && origH > 0) {
             val longest = maxOf(origW, origH)
-            while (longest / sampleSize > maxSide * 2) {
+            val shortest = minOf(origW, origH)
+            while (longest / sampleSize > maxLongSide * 2 || shortest / sampleSize > maxShortSide * 2) {
                 sampleSize *= 2
             }
         }
@@ -100,9 +116,15 @@ class LocalOcrRecognizer {
 
         val w = decoded.width
         val h = decoded.height
-        if (w <= maxSide && h <= maxSide) return decoded
+        val longest = maxOf(w, h)
+        val shortest = minOf(w, h)
+        val scale = minOf(
+            1f,
+            maxLongSide.toFloat() / longest.toFloat(),
+            maxShortSide.toFloat() / shortest.toFloat()
+        )
+        if (scale >= 0.99f) return decoded
 
-        val scale = maxSide.toFloat() / maxOf(w, h).toFloat()
         val scaled = Bitmap.createScaledBitmap(
             decoded,
             (w * scale).toInt().coerceAtLeast(1),

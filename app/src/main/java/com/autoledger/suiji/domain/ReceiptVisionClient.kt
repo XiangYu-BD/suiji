@@ -13,6 +13,7 @@ import com.autoledger.suiji.data.model.ParsedEvent
 import com.autoledger.suiji.data.model.TransactionType
 import com.autoledger.suiji.data.model.parseYuanToCents
 import java.time.LocalDate
+import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -39,6 +40,8 @@ data class VisionReceiptDraft(
     val cardLast4: String?,
     val note: String,
     val transactionDate: LocalDate? = null,
+    val transactionTime: LocalTime? = null,
+    val paymentMethodDetail: String = "",
     val sourceLabel: String = "离线识图",
     val sourceImageUri: String? = null,
     val bankHint: String? = null,
@@ -76,21 +79,34 @@ class ReceiptVisionClient {
         if (parsedList.isNotEmpty()) {
             val offlineAi = settings.copy(enabled = false)
             val drafts = parsedList.map { parsed ->
-                val cls = classifier.classify(
-                    parsed = ParsedEvent(
-                        type = parsed.type,
-                        amountCents = parsed.amountCents,
-                        merchant = parsed.merchant,
-                        itemSummary = parsed.itemSummary,
-                        paymentChannel = "离线识图",
-                        paymentMethodDetail = parsed.cardLast4?.let { "尾号$it" }.orEmpty(),
-                        cardLast4 = parsed.cardLast4,
-                        sourceApp = "截图"
-                    ),
+                val baseParsed = ParsedEvent(
+                    type = parsed.type,
+                    amountCents = parsed.amountCents,
+                    merchant = parsed.merchant,
+                    itemSummary = parsed.itemSummary,
+                    paymentChannel = "离线识图",
+                    paymentMethodDetail = parsed.paymentMethodDetail.ifBlank {
+                        parsed.cardLast4?.let { "尾号$it" }.orEmpty()
+                    },
+                    cardLast4 = parsed.cardLast4,
+                    sourceApp = "截图"
+                )
+                var cls = classifier.classify(
+                    parsed = baseParsed,
                     categories = categories,
                     rules = rules,
                     aiSettings = offlineAi
                 )
+                if (cls.source == com.autoledger.suiji.data.model.ClassificationSource.DEFAULT &&
+                    !parsed.categoryHint.isNullOrBlank()
+                ) {
+                    cls = classifier.classify(
+                        parsed = baseParsed.copy(itemSummary = "${parsed.itemSummary} ${parsed.categoryHint}".trim()),
+                        categories = categories,
+                        rules = rules,
+                        aiSettings = offlineAi
+                    )
+                }
                 VisionReceiptDraft(
                     type = parsed.type,
                     amountCents = parsed.amountCents,
@@ -100,9 +116,11 @@ class ReceiptVisionClient {
                     cardLast4 = parsed.cardLast4,
                     note = parsed.note,
                     transactionDate = parsed.transactionDate,
+                    transactionTime = parsed.transactionTime,
+                    paymentMethodDetail = parsed.paymentMethodDetail,
                     sourceLabel = "离线识图",
                     sourceImageUri = imageUri.toString(),
-                    bankHint = EventParser.detectBankName("$rawText ${parsed.merchant} ${parsed.note}")
+                    bankHint = EventParser.detectBankName("${parsed.paymentMethodDetail} $rawText ${parsed.merchant} ${parsed.note}")
                 )
             }
             return@withContext Result.success(drafts)

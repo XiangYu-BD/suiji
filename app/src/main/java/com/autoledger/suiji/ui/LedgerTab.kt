@@ -546,7 +546,11 @@ fun LedgerTab(
                         Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = SuijiOrange, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "自动记账权限未齐全，点此去设置页补齐",
+                            when {
+                                permissionHealth.accessibilityZombie -> "无障碍服务已断开（僵尸态），点此去设置页重开"
+                                !permissionHealth.accessibilityRunning -> "无障碍自动记账未开启，点此去设置页开启"
+                                else -> "自动记账权限未齐全，点此去设置页补齐"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (SuijiColors.isDark) Color(0xFFFDBA74) else Color(0xFF9A3412)
@@ -1324,7 +1328,23 @@ fun AddManualTransactionDialog(
         val byLast4 = initialDraft?.cardLast4?.let { last4 ->
             cards.firstOrNull { it.last4 == last4 }?.id
         }
-        mutableStateOf(byLast4 ?: cards.firstOrNull { it.isDefault }?.id ?: cards.firstOrNull()?.id)
+        val resolved = if (initialDraft != null) {
+            // 识图场景下仅精确匹配尾号或明确为信用卡的唯一银行，避免把储蓄卡/微信零钱/白条错归到默认信用卡
+            byLast4 ?: run {
+                val method = initialDraft.paymentMethodDetail
+                val isNonCredit = listOf("储蓄卡", "借记卡", "零钱", "余额", "白条", "花呗").any { method.contains(it) }
+                val bank = initialDraft.bankHint
+                if (!isNonCredit && !bank.isNullOrBlank() && initialDraft.cardLast4.isNullOrBlank()) {
+                    val matches = cards.filter { it.bankName.contains(bank.take(2)) || bank.contains(it.bankName.take(2)) }
+                    if (matches.size == 1) matches.first().id else null
+                } else {
+                    null
+                }
+            }
+        } else {
+            cards.firstOrNull { it.isDefault }?.id ?: cards.firstOrNull()?.id
+        }
+        mutableStateOf(resolved)
     }
 
     AlertDialog(
@@ -1462,12 +1482,22 @@ fun AddManualTransactionDialog(
                         onTagsChanged = { tags = it }
                     )
                 }
-                if (cards.isNotEmpty()) {
-                    Text("信用卡", fontSize = 12.sp, color = SuijiMuted)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = selectedCardId == null, onClick = { selectedCardId = null }, label = { Text("无", fontSize = 12.sp) })
-                        cards.forEach { card ->
-                            FilterChip(selected = selectedCardId == card.id, onClick = { selectedCardId = card.id }, label = { Text(card.displayLabel, fontSize = 12.sp) })
+                if (cards.isNotEmpty() || !initialDraft?.paymentMethodDetail.isNullOrBlank()) {
+                    Text(
+                        if (!initialDraft?.paymentMethodDetail.isNullOrBlank()) {
+                            "支付方式（识别到：${initialDraft?.paymentMethodDetail}）"
+                        } else {
+                            "信用卡"
+                        },
+                        fontSize = 12.sp,
+                        color = SuijiMuted
+                    )
+                    if (cards.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = selectedCardId == null, onClick = { selectedCardId = null }, label = { Text("无", fontSize = 12.sp) })
+                            cards.forEach { card ->
+                                FilterChip(selected = selectedCardId == card.id, onClick = { selectedCardId = card.id }, label = { Text(card.displayLabel, fontSize = 12.sp) })
+                            }
                         }
                     }
                 }
@@ -1487,7 +1517,10 @@ fun AddManualTransactionDialog(
                     val rStatus = if (reimbursePct > 0) ReimburseStatus.PENDING else ReimburseStatus.NONE
                     val nowTime = java.time.LocalTime.now(zone)
                     val pickedDate = runCatching { LocalDate.parse(dateText.trim()) }.getOrDefault(today)
-                    val tsMillis = if (pickedDate == today) {
+                    val draftTime = initialDraft?.transactionTime
+                    val tsMillis = if (draftTime != null) {
+                        pickedDate.atTime(draftTime).atZone(zone).toInstant().toEpochMilli()
+                    } else if (pickedDate == today) {
                         System.currentTimeMillis()
                     } else {
                         pickedDate.atTime(nowTime).atZone(zone).toInstant().toEpochMilli()

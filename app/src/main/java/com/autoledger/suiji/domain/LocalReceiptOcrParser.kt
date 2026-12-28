@@ -3,6 +3,7 @@ package com.autoledger.suiji.domain
 import com.autoledger.suiji.data.model.TransactionType
 import com.autoledger.suiji.data.model.parseYuanToCents
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.Year
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -14,7 +15,10 @@ data class ParsedOcrReceipt(
     val itemSummary: String,
     val cardLast4: String?,
     val transactionDate: LocalDate?,
-    val note: String
+    val note: String,
+    val paymentMethodDetail: String = "",
+    val transactionTime: LocalTime? = null,
+    val categoryHint: String? = null
 )
 
 /**
@@ -47,6 +51,9 @@ object LocalReceiptOcrParser {
     private val signedLineAmountRegex = Regex(
         """(?<![\dA-Za-z])([+-])\s*(?:[¥￥]|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})(?!\d)"""
     )
+    private val prominentSignedAmountRegex = Regex(
+        """^\s*([+-])\s*(?:[¥￥]|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})\s*$"""
+    )
     private val plainDecimalAmountRegex = Regex(
         """(?<![\d.:/-])(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})(?![\d.:/-])"""
     )
@@ -61,8 +68,10 @@ object LocalReceiptOcrParser {
         """(?i)\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?(?:,?\s*(20\d{2}))?\b"""
     )
 
+    private val timeInTextRegex = Regex("""(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?!\d)""")
+
     private val cardLast4Regex = Regex(
-        """(?:尾号|卡号|\*{2,4}|信用卡\s*[（(]?|借记卡\s*[（(]?|ending\s+in\s+|····\s*|••\s*)(\d{4})(?!\d)"""
+        """(?:尾号|卡号|\*{2,4}|信用卡\s*[（(]?\s*|储蓄卡\s*[（(]?\s*|借记卡\s*[（(]?\s*|银行\s*[（(]\s*|ending\s+in\s+|····\s*|••\s*)(\d{4})(?!\d)"""
     )
 
     private val knownSubscriptionHints: List<Pair<Regex, Pair<String, String>>> = listOf(
@@ -80,16 +89,22 @@ object LocalReceiptOcrParser {
     private val noiseLinePatterns = listOf(
         "余额", "可用额度", "信用额度", "本期应还", "最低还款", "账单日", "还款日",
         "总支出", "总收入", "本月支出", "本月消费", "累计", "合计", "账单明细", "交易明细",
+        "账单详情", "交易详情", "订单详情", "服务详情", "其他服务", "账单分类", "收支统计",
+        "了解本月收支情况", "查看常见问题", "对此账单有疑问", "体验福有余", "调研问卷",
+        "总订单编号", "正在出库", "已发货", "已签收", "京豆", "共1笔订单",
         "筛选", "全部", "已出账单", "未出账单", "分期", "立即还款", "返回", "完成", "查看详情",
-        "服务费", "手续费", "订单编号", "交易单号", "商户单号", "当前状态", "支付方式", "支付时间",
-        "5g", "wifi", "中国移动", "中国联通", "中国电信"
+        "服务费", "手续费", "订单编号", "交易单号", "商户单号", "当前状态", "交易状态",
+        "支付方式", "付款方式", "支付时间", "创建时间", "交易时间",
+        "5g", "4g", "wifi", "kb/s", "mb/s", "中国移动", "中国联通", "中国电信"
     )
+
+    private val statusBarLineRegex = Regex("""(?i)^\s*\d{1,2}:\d{2}\b.*(?:\d+(?:\.\d+)?\s*(?:kb/s|mb/s|b/s)?|5g|4g|wifi|\d{2,3}\s*$)|^\s*\d+(?:\.\d+)?\s*(?:kb/s|mb/s|b/s)\b""")
 
     fun parseReceipts(rawText: String, referenceDate: LocalDate = LocalDate.now()): List<ParsedOcrReceipt> {
         val lines = rawText
             .lines()
             .map { it.trim().replace(Regex("\\s+"), " ") }
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && !isStatusBarNoiseLine(it) }
         if (lines.isEmpty()) return emptyList()
 
         // 先尝试识别「银行/支付多笔账单流水列表」截图
@@ -210,21 +225,41 @@ object LocalReceiptOcrParser {
         val amountResult = extractPrimaryAmount(lines, rawText) ?: return null
         val (amountCents, fxNote) = amountResult
         val txDate = extractBestDate(lines, referenceDate)
+        val txTime = extractBestTime(lines)
         val cardLast4 = extractCardLast4(rawText)
+        val paymentMethod = extractLabeledField(
+            lines,
+            listOf("支付方式", "付款方式", "扣款方式", "Payment Method", "Payment")
+        )?.replace(Regex("""\s*[>›》]+$"""), "")
+            ?.replace(Regex("""\s+([（(])"""), "$1")
+            ?.trim()
+            .orEmpty()
+        val categoryHint = extractLabeledField(
+            lines,
+            listOf("账单分类", "交易分类", "消费分类")
+        )?.replace(Regex("""\s*[>›》]+$"""), "")?.trim()
 
         val subHint = matchSubscriptionHint(rawText)
         val extractedMerchant = extractLabeledField(
             lines,
-            listOf("商户全称", "商户名称", "收款方", "商家", "商户", "商品说明", "商品", "Merchant", "From")
+            listOf("商户全称", "商户名称", "收款方", "交易对方", "对方账户", "商家", "商户", "Merchant", "From")
         )
         val extractedItem = extractLabeledField(
             lines,
-            listOf("商品", "商品名称", "商品说明", "订阅项目", "套餐", "Plan", "Item", "Description")
+            listOf("商品", "商品名称", "商品说明", "订单商品", "订阅项目", "套餐", "Plan", "Item", "Description")
         )
+        val serviceDetailItem = extractServiceDetailItem(lines)
 
         val fallbackMerchant = findFallbackMerchant(lines)
-        val merchant = (subHint?.first ?: extractedMerchant ?: fallbackMerchant ?: "截图账单").take(36)
-        val itemSummary = (subHint?.second ?: extractedItem ?: merchant).take(40)
+        val rawMerchant = (subHint?.first ?: extractedMerchant ?: fallbackMerchant ?: "截图账单").trim()
+        val merchant = when {
+            rawMerchant == "京东平台商户" || rawMerchant == "京东商城" -> "京东"
+            else -> rawMerchant
+        }.take(36)
+        val itemSummary = (subHint?.second ?: extractedItem ?: serviceDetailItem ?: merchant)
+            .replace(Regex("""\s*[>›》]+$"""), "")
+            .trim()
+            .take(44)
 
         return ParsedOcrReceipt(
             type = type,
@@ -233,7 +268,10 @@ object LocalReceiptOcrParser {
             itemSummary = itemSummary,
             cardLast4 = cardLast4,
             transactionDate = txDate,
-            note = fxNote
+            note = fxNote,
+            paymentMethodDetail = paymentMethod,
+            transactionTime = txTime,
+            categoryHint = categoryHint
         )
     }
 
@@ -256,9 +294,28 @@ object LocalReceiptOcrParser {
             }
         }
 
-        // 2. 扫描全文本中的人民币符号金额与外币符号金额
+        // 1.5 优先识别账单详情顶部的独立醒目带符号主金额（如 "-197.77" / "+100.00"），防止底部「领¥10券」等促销标语抢占
         for (line in lines) {
             if (isSummaryNoiseLine(line)) continue
+            val m = prominentSignedAmountRegex.find(line)
+            if (m != null) {
+                val cents = parseYuanToCents(m.groupValues[2].replace(",", ""))
+                if (cents != null && cents in 1L..50_000_000L) {
+                    val fxNote = lines.firstNotNullOfOrNull { findFxAmount(it) }?.let { (cur, orig, _) ->
+                        "原币种 $cur ${formatPlainDecimal(orig)}"
+                    }.orEmpty()
+                    return cents to fxNote
+                }
+            }
+        }
+
+        // 2. 扫描全文本中的人民币符号金额与外币符号金额（跳过促销领券行）
+        val promoAmountHints = listOf("领", "券", "补贴", "红包", "立减", "满", "优惠", "京豆", "返现")
+        for (line in lines) {
+            if (isSummaryNoiseLine(line)) continue
+            val isPromoLine = promoAmountHints.any { line.contains(it) } &&
+                !line.contains("实付") && !line.contains("合计") && !line.contains("支付")
+            if (isPromoLine) continue
             cnyAmountRegex.findAll(line).forEach { m ->
                 val num = m.groupValues[2].replace(",", "").removePrefix("+").removePrefix("-")
                 parseYuanToCents(num)?.takeIf { it > 0L }?.let { cnyCandidates.add(it) }
@@ -460,7 +517,8 @@ object LocalReceiptOcrParser {
         for (idx in lines.indices) {
             val line = lines[idx]
             for (label in labels) {
-                val pattern = Regex("(?i)^$label\\s*[:：]?\\s*(.*)$")
+                // 标签后必须跟冒号、空白或行尾，防止「商户」误匹配「商户单号」
+                val pattern = Regex("(?i)^$label(?:\\s*[:：]\\s*|\\s+|$)(.*)$")
                 val m = pattern.find(line)
                 if (m != null) {
                     val inlineVal = m.groupValues[1].trim()
@@ -475,14 +533,67 @@ object LocalReceiptOcrParser {
         return null
     }
 
+    internal fun extractBestTime(lines: List<String>): LocalTime? {
+        // 优先从带时间标签且含日期的行里取精确交易时刻，绝不误抓顶部状态栏时钟
+        for (line in lines) {
+            if (isStatusBarNoiseLine(line)) continue
+            if (line.contains("时间") || line.contains("Date", ignoreCase = true)) {
+                parseTimeFromLine(line)?.let { return it }
+            }
+        }
+        for (line in lines) {
+            if (isStatusBarNoiseLine(line)) continue
+            if (ymdRegex.containsMatchIn(line) || mdCnRegex.containsMatchIn(line)) {
+                parseTimeFromLine(line)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun parseTimeFromLine(line: String): LocalTime? {
+        val m = timeInTextRegex.find(line) ?: return null
+        val h = m.groupValues[1].toIntOrNull() ?: return null
+        val min = m.groupValues[2].toIntOrNull() ?: return null
+        val sec = m.groupValues[3].toIntOrNull() ?: 0
+        return runCatching { LocalTime.of(h, min, sec) }.getOrNull()
+    }
+
+    private fun extractServiceDetailItem(lines: List<String>): String? {
+        val anchorIdx = lines.indexOfFirst {
+            it.startsWith("服务详情") || Regex("""^共\d+笔订单$""").matches(it)
+        }
+        if (anchorIdx < 0) return null
+        for (i in (anchorIdx + 1) until minOf(lines.size, anchorIdx + 6)) {
+            val line = lines[i].replace(Regex("""\s*[>›》]+$"""), "").trim()
+            if (line.startsWith("其他服务") || line.startsWith("体验福有余") || line.startsWith("账单分类")) break
+            if (line.length < 3) continue
+            if (isSummaryNoiseLine(line) || isStatusBarNoiseLine(line) || containsMoneyLike(line)) continue
+            if (Regex("""^共\d+(?:件|笔订单)""").containsMatchIn(line)) continue
+            if (Regex("""^[\d\s\-:.,]+$""").matches(line)) continue
+            return line
+        }
+        return null
+    }
+
     private fun findFallbackMerchant(lines: List<String>): String? {
         return lines.firstOrNull { line ->
-            line.length in 2..28 &&
-                !containsMoneyLike(line) &&
-                !isSummaryNoiseLine(line) &&
-                !isPureTimeOrStatus(line) &&
-                extractDate(line, LocalDate.now()) == null
+            val cleaned = line.replace(Regex("""\s*[>›》<‹·•]+$"""), "").trim()
+            cleaned.length in 2..28 &&
+                !isStatusBarNoiseLine(cleaned) &&
+                !containsMoneyLike(cleaned) &&
+                !isSummaryNoiseLine(cleaned) &&
+                !isPureTimeOrStatus(cleaned) &&
+                !Regex("""^[\d\s.,:+\-/%]+$""").matches(cleaned) &&
+                extractDate(cleaned, LocalDate.now()) == null
         }
+    }
+
+    private fun isStatusBarNoiseLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (statusBarLineRegex.containsMatchIn(trimmed)) return true
+        // 形如 "23:49 13.8"（手机状态栏时间 + 网速数值）
+        if (Regex("""^\d{1,2}:\d{2}\s+\d+(?:\.\d+)?(?:\s*\S{0,6})?$""").matches(trimmed)) return true
+        return false
     }
 
     private fun containsMoneyLike(line: String): Boolean {

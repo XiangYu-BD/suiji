@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.autoledger.suiji.capture.SuijiKeepAliveService
 import com.autoledger.suiji.ui.AddManualTransactionDialog
 import com.autoledger.suiji.ui.BatchOcrImportDialog
 import com.autoledger.suiji.ui.CardsTab
@@ -97,6 +98,12 @@ class MainActivity : ComponentActivity() {
                     } else {
                         SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                     }
+                )
+            }
+            LaunchedEffect(state.settings.excludeFromRecentsEnabled) {
+                PermissionUtils.applyExcludeFromRecents(
+                    this@MainActivity,
+                    state.settings.excludeFromRecentsEnabled
                 )
             }
             SuijiTheme(darkTheme = darkTheme) {
@@ -174,6 +181,17 @@ private fun SuijiMainScreen(
         if (uri != null) {
             viewModel.handleXiaomiBillFileSelected(uri)
         }
+    }
+
+    LaunchedEffect(
+        state.settings.autoCaptureEnabled,
+        state.settings.keepAliveServiceEnabled,
+        permissionHealth.postNotificationsGranted
+    ) {
+        SuijiKeepAliveService.syncState(
+            context,
+            state.settings.autoCaptureEnabled && state.settings.keepAliveServiceEnabled
+        )
     }
 
     LaunchedEffect(externalOpenAdd) {
@@ -349,7 +367,8 @@ private fun SuijiMainScreen(
                     sourceLabel = draft.sourceLabel,
                     timestampMillis = tsMillis,
                     ocrBankHint = draft.bankHint,
-                    ocrCardLast4 = draft.cardLast4
+                    ocrCardLast4 = draft.cardLast4,
+                    paymentMethodDetailOverride = draft.paymentMethodDetail
                 )
                 viewModel.dismissVisionDraft()
             }

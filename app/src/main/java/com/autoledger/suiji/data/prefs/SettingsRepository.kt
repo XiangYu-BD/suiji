@@ -30,6 +30,8 @@ class SettingsRepository(private val context: Context) {
         val AUTO_CONFIRM_ON_TIMEOUT = booleanPreferencesKey("auto_confirm_on_timeout")
         val NOTIFICATION_FALLBACK = booleanPreferencesKey("notification_fallback_enabled")
         val AUTO_CHANNEL_TAGS = booleanPreferencesKey("auto_channel_tags_enabled")
+        val KEEP_ALIVE_SERVICE = booleanPreferencesKey("keep_alive_service_enabled")
+        val EXCLUDE_FROM_RECENTS = booleanPreferencesKey("exclude_from_recents_enabled")
         val ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
         val MONTHLY_BUDGET_CENTS = longPreferencesKey("monthly_budget_cents")
 
@@ -63,6 +65,8 @@ class SettingsRepository(private val context: Context) {
             autoConfirmOnTimeout = prefs[Keys.AUTO_CONFIRM_ON_TIMEOUT] ?: true,
             notificationFallbackEnabled = prefs[Keys.NOTIFICATION_FALLBACK] ?: true,
             autoChannelTagsEnabled = prefs[Keys.AUTO_CHANNEL_TAGS] ?: false,
+            keepAliveServiceEnabled = prefs[Keys.KEEP_ALIVE_SERVICE] ?: true,
+            excludeFromRecentsEnabled = prefs[Keys.EXCLUDE_FROM_RECENTS] ?: true,
             onboardingDismissed = prefs[Keys.ONBOARDING_DISMISSED] ?: false,
             monthlyBudgetCents = prefs[Keys.MONTHLY_BUDGET_CENTS] ?: 0L,
             ai = AiSettings(
@@ -94,7 +98,9 @@ class SettingsRepository(private val context: Context) {
         bubbleDurationSec: Int,
         autoConfirmOnTimeout: Boolean = true,
         notificationFallbackEnabled: Boolean = true,
-        autoChannelTagsEnabled: Boolean = false
+        autoChannelTagsEnabled: Boolean = false,
+        keepAliveServiceEnabled: Boolean = true,
+        excludeFromRecentsEnabled: Boolean = true
     ) {
         context.dataStore.edit {
             it[Keys.AUTO_CAPTURE] = autoCapture
@@ -103,6 +109,8 @@ class SettingsRepository(private val context: Context) {
             it[Keys.AUTO_CONFIRM_ON_TIMEOUT] = autoConfirmOnTimeout
             it[Keys.NOTIFICATION_FALLBACK] = notificationFallbackEnabled
             it[Keys.AUTO_CHANNEL_TAGS] = autoChannelTagsEnabled
+            it[Keys.KEEP_ALIVE_SERVICE] = keepAliveServiceEnabled
+            it[Keys.EXCLUDE_FROM_RECENTS] = excludeFromRecentsEnabled
         }
     }
 

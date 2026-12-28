@@ -1,6 +1,8 @@
 package com.autoledger.suiji.ui
 
 import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -16,13 +18,19 @@ import com.autoledger.suiji.capture.SuijiAccessibilityService
 data class PermissionHealth(
     val notificationListenerEnabled: Boolean,
     val accessibilityEnabled: Boolean,
+    val accessibilityRunning: Boolean,
     val overlayEnabled: Boolean,
     val batteryOptimizationIgnored: Boolean,
     val postNotificationsGranted: Boolean = true
 ) {
+    /** 系统设置里开关开着，但进程已被系统清理导致无障碍实际未绑定运行 */
+    val accessibilityZombie: Boolean
+        get() = accessibilityEnabled && !accessibilityRunning
+
     val allReady: Boolean
         get() = notificationListenerEnabled &&
             accessibilityEnabled &&
+            accessibilityRunning &&
             overlayEnabled &&
             batteryOptimizationIgnored &&
             postNotificationsGranted
@@ -57,13 +65,29 @@ object PermissionUtils {
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         }
 
+        val a11yRunning = a11yOk && SuijiAccessibilityService.isConnected
+
         return PermissionHealth(
             notificationListenerEnabled = notifOk,
             accessibilityEnabled = a11yOk,
+            accessibilityRunning = a11yRunning,
             overlayEnabled = overlayOk,
             batteryOptimizationIgnored = batteryOk,
             postNotificationsGranted = postNotifOk
         )
+    }
+
+    /**
+     * 动态设置是否在最近任务栏隐藏随记卡片：
+     * 开启后在澎湃OS/国产 ROM 一键清理或上滑清后台时不易被误杀触发 FORCE STOP 丢无障碍。
+     */
+    fun applyExcludeFromRecents(activity: Activity, exclude: Boolean) {
+        runCatching {
+            val am = activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+            am.appTasks?.forEach { task ->
+                task.setExcludeFromRecents(exclude)
+            }
+        }
     }
 
     fun openNotificationListenerSettings(context: Context) {

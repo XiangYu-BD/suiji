@@ -6,6 +6,7 @@ import android.service.notification.StatusBarNotification
 import com.autoledger.suiji.SuijiApplication
 import com.autoledger.suiji.data.model.CaptureChannel
 import com.autoledger.suiji.data.model.RawCaptureEvent
+import com.autoledger.suiji.overlay.CaptureNotificationHelper
 
 class SuijiNotificationListenerService : NotificationListenerService() {
 
@@ -13,6 +14,7 @@ class SuijiNotificationListenerService : NotificationListenerService() {
         EventParser.PKG_WECHAT,
         EventParser.PKG_ALIPAY,
         EventParser.PKG_JD,
+        EventParser.PKG_JD_FINANCE,
         EventParser.PKG_TAOBAO,
         EventParser.PKG_MEITUAN,
         EventParser.PKG_MEITUAN_WAIMAI,
@@ -62,6 +64,11 @@ class SuijiNotificationListenerService : NotificationListenerService() {
             .joinToString("\n")
 
         if (title.isBlank() && body.isBlank()) return
+        // 过滤系统前台服务常驻提示（如「“短信”正在运行 / 点按即可了解详情或停止应用」），避免刷爆采集日志
+        if (title.contains("正在运行") || body.contains("点按即可了解详情或停止应用")) return
+
+        // 借助通知监听顺手巡检无障碍服务是否掉线（带 30 分钟冷却，不刷屏）
+        CaptureNotificationHelper.notifyAccessibilityOfflineIfNeeded(applicationContext)
 
         val appName = resolveAppName(pkg)
         val event = RawCaptureEvent(

@@ -2,6 +2,7 @@ package com.autoledger.suiji
 
 import android.app.Application
 import com.autoledger.suiji.backup.WebDavBackupManager
+import com.autoledger.suiji.capture.SuijiKeepAliveService
 import com.autoledger.suiji.data.RoomLedgerStorage
 import com.autoledger.suiji.data.db.AppDatabase
 import com.autoledger.suiji.data.model.CaptureOutcome
@@ -49,6 +50,10 @@ class AppGraph(private val application: Application) {
     init {
         scope.launch {
             AppDatabase.seedDefaultsIfNeeded(database)
+            val s = settingsRepository.current()
+            if (s.autoCaptureEnabled && s.keepAliveServiceEnabled) {
+                SuijiKeepAliveService.syncState(application, true)
+            }
         }
         runCatching { SubscriptionReminderWorker.scheduleDaily(application) }
     }

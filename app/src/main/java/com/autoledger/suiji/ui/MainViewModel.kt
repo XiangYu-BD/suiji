@@ -192,6 +192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val card = resolveOrAutoRegisterCardFromOcr(creditCardId ?: orig.creditCardId, draft.bankHint, draft.cardLast4)
             val nextMethod = when {
                 card != null -> card.displayLabel
+                draft.paymentMethodDetail.isNotBlank() -> draft.paymentMethodDetail
                 !draft.bankHint.isNullOrBlank() && !draft.cardLast4.isNullOrBlank() -> "${draft.bankHint}信用卡(${draft.cardLast4})"
                 orig.paymentMethodDetail.isNotBlank() -> orig.paymentMethodDetail
                 else -> ""
@@ -243,10 +244,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rStatus = if (reimbCents > 0L) ReimburseStatus.PENDING else ReimburseStatus.NONE
                 val matchedCard = resolveOrAutoRegisterCardFromOcr(null, draft.bankHint, draft.cardLast4)
                 val pickedDate = draft.transactionDate ?: today
-                val tsMillis = if (pickedDate == today) {
+                val pickedTime = draft.transactionTime ?: nowTime
+                val tsMillis = if (pickedDate == today && draft.transactionTime == null) {
                     System.currentTimeMillis()
                 } else {
-                    pickedDate.atTime(nowTime).atZone(zone).toInstant().toEpochMilli()
+                    pickedDate.atTime(pickedTime).atZone(zone).toInstant().toEpochMilli()
                 }
                 val tags = if (reimbCents > 0L) "#公司报销" else ""
                 val tx = TransactionEntity(
@@ -260,7 +262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     categoryId = matchedCat?.id,
                     creditCardId = matchedCard?.id,
                     paymentChannel = draft.sourceLabel,
-                    paymentMethodDetail = matchedCard?.displayLabel.orEmpty(),
+                    paymentMethodDetail = matchedCard?.displayLabel ?: draft.paymentMethodDetail,
                     sourceApp = draft.sourceLabel,
                     merchant = draft.merchant.trim(),
                     itemSummary = draft.itemSummary.trim(),
@@ -304,7 +306,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sourceLabel: String = "手动",
         timestampMillis: Long = System.currentTimeMillis(),
         ocrBankHint: String? = null,
-        ocrCardLast4: String? = null
+        ocrCardLast4: String? = null,
+        paymentMethodDetailOverride: String = ""
     ) {
         viewModelScope.launch {
             val cats = uiState.value.categories
@@ -347,7 +350,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 categoryId = categoryId,
                 creditCardId = card?.id ?: creditCardId,
                 paymentChannel = if (sourceLabel.contains("识图")) sourceLabel else "手动记账",
-                paymentMethodDetail = card?.displayLabel.orEmpty(),
+                paymentMethodDetail = card?.displayLabel ?: paymentMethodDetailOverride.trim(),
                 sourceApp = sourceLabel,
                 merchant = merchant.trim(),
                 itemSummary = itemSummary.trim(),
@@ -930,7 +933,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         durationSec: Int,
         autoConfirmOnTimeout: Boolean = uiState.value.settings.autoConfirmOnTimeout,
         notificationFallbackEnabled: Boolean = uiState.value.settings.notificationFallbackEnabled,
-        autoChannelTagsEnabled: Boolean = uiState.value.settings.autoChannelTagsEnabled
+        autoChannelTagsEnabled: Boolean = uiState.value.settings.autoChannelTagsEnabled,
+        keepAliveServiceEnabled: Boolean = uiState.value.settings.keepAliveServiceEnabled,
+        excludeFromRecentsEnabled: Boolean = uiState.value.settings.excludeFromRecentsEnabled
     ) {
         viewModelScope.launch {
             settingsRepo.updateCapturePrefs(
@@ -939,7 +944,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bubbleDurationSec = durationSec,
                 autoConfirmOnTimeout = autoConfirmOnTimeout,
                 notificationFallbackEnabled = notificationFallbackEnabled,
-                autoChannelTagsEnabled = autoChannelTagsEnabled
+                autoChannelTagsEnabled = autoChannelTagsEnabled,
+                keepAliveServiceEnabled = keepAliveServiceEnabled,
+                excludeFromRecentsEnabled = excludeFromRecentsEnabled
+            )
+            com.autoledger.suiji.capture.SuijiKeepAliveService.syncState(
+                getApplication(),
+                autoCapture && keepAliveServiceEnabled
             )
             toast("采集与提示设置已保存")
         }

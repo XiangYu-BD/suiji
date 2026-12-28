@@ -132,6 +132,8 @@ data class AppSettings(
     val autoConfirmOnTimeout: Boolean = true,
     val notificationFallbackEnabled: Boolean = true,
     val autoChannelTagsEnabled: Boolean = false,
+    val keepAliveServiceEnabled: Boolean = true,
+    val excludeFromRecentsEnabled: Boolean = true,
     val onboardingDismissed: Boolean = false,
     val monthlyBudgetCents: Long = 0L, // 默认未设置预算，由用户按需自行填写
     val ai: AiSettings = AiSettings(),

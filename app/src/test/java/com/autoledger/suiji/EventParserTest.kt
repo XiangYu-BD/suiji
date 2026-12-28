@@ -191,4 +191,66 @@ class EventParserTest {
         assertEquals(1250L, parsedJd!!.amountCents)
         assertEquals("", parsedJd.itemSummary)
     }
+
+    @Test
+    fun parseJdWalletBillDetailBackfillAndAlipayUnlabelledMerchant() {
+        val nowMillis = java.time.LocalDateTime.of(2026, 12, 28, 17, 5, 0)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+        val jdBillDetail = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_JD,
+            appName = "京东",
+            title = "账单详情",
+            content = """
+                账单详情
+                京东平台商户
+                -197.77
+                交易成功
+                支付方式
+                农业银行信用卡 (1234)
+                创建时间
+                2026-12-28 16:59:07
+                总订单编号
+                3726438012340001
+                服务详情
+                共1笔订单
+                意尔康爸爸鞋冬季加绒保暖男士棉鞋户...
+                共1件 | 正在出库 | 订单编号：3726438012340001
+                体验福有余
+                领1000京豆
+                其他服务
+                账单分类
+                鞋服箱包
+            """.trimIndent(),
+            timestampMillis = nowMillis
+        )
+        val parsedJdBill = EventParser.parse(jdBillDetail)
+        assertNotNull(parsedJdBill)
+        assertEquals(TransactionType.EXPENSE, parsedJdBill!!.type)
+        assertEquals(19777L, parsedJdBill.amountCents)
+        assertEquals("京东", parsedJdBill.merchant)
+        assertEquals("意尔康爸爸鞋冬季加绒保暖男士棉鞋户...", parsedJdBill.itemSummary)
+        assertEquals("农业银行", parsedJdBill.bankHint)
+        assertEquals("1234", parsedJdBill.cardLast4)
+        assertTrue(parsedJdBill.isBillDetailBackfill)
+
+        // 支付宝新版「支付成功」无标签页，自动抓取第二行商户名
+        val alipayPayPage = RawCaptureEvent(
+            channel = CaptureChannel.ACCESSIBILITY,
+            packageName = EventParser.PKG_ALIPAY,
+            appName = "支付宝",
+            title = "支付成功￥200.00",
+            content = "支付成功￥200.00\n城市通交通卡有限公司\n￥200.00\n付款方式\n农业银行信用卡 (1234)\n完成\n回首页\n支付金额200.00元",
+            timestampMillis = nowMillis
+        )
+        val parsedAlipay = EventParser.parse(alipayPayPage)
+        assertNotNull(parsedAlipay)
+        assertEquals(20000L, parsedAlipay!!.amountCents)
+        assertEquals("城市通交通卡有限公司", parsedAlipay.merchant)
+        assertEquals("农业银行", parsedAlipay.bankHint)
+        assertEquals("1234", parsedAlipay.cardLast4)
+    }
 }

@@ -143,7 +143,14 @@ fun SettingsTab(
                     PermissionRow("通知读取（微信/支付宝/银行推送）", permissionHealth.notificationListenerEnabled) {
                         PermissionUtils.openNotificationListenerSettings(context)
                     }
-                    PermissionRow("无障碍识别（主流支付完成页）", permissionHealth.accessibilityEnabled) {
+                    PermissionRow(
+                        if (permissionHealth.accessibilityZombie) {
+                            "无障碍识别（进程已断开，请重开一次开关）"
+                        } else {
+                            "无障碍识别（主流支付完成页与账单补漏）"
+                        },
+                        permissionHealth.accessibilityRunning
+                    ) {
                         PermissionUtils.openAccessibilitySettings(context)
                     }
                     PermissionRow("悬浮窗权限（顶部类灵动岛确认胶囊）", permissionHealth.overlayEnabled) {
@@ -161,6 +168,48 @@ fun SettingsTab(
                         fontSize = 12.sp,
                         color = SuijiMuted
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("后台静默守护通知（防掉无障碍）", fontSize = 14.sp)
+                            Text("挂一条最低打扰常驻通知提升进程优先级，防系统后台查杀", fontSize = 11.sp, color = SuijiMuted)
+                        }
+                        Switch(
+                            checked = state.settings.keepAliveServiceEnabled,
+                            onCheckedChange = {
+                                viewModel.saveCaptureSettings(
+                                    autoCapture = state.settings.autoCaptureEnabled,
+                                    bubbleEnabled = state.settings.bubbleEnabled,
+                                    durationSec = state.settings.bubbleDurationSeconds,
+                                    keepAliveServiceEnabled = it
+                                )
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("最近任务隐藏卡片（防一键清理误杀）", fontSize = 14.sp)
+                            Text("退出后不在多任务列表显示，清理后台时不易触发强制停止丢无障碍", fontSize = 11.sp, color = SuijiMuted)
+                        }
+                        Switch(
+                            checked = state.settings.excludeFromRecentsEnabled,
+                            onCheckedChange = {
+                                viewModel.saveCaptureSettings(
+                                    autoCapture = state.settings.autoCaptureEnabled,
+                                    bubbleEnabled = state.settings.bubbleEnabled,
+                                    durationSec = state.settings.bubbleDurationSeconds,
+                                    excludeFromRecentsEnabled = it
+                                )
+                            }
+                        )
+                    }
                     OutlinedButton(
                         onClick = { PermissionUtils.openAppDetailsSettings(context) },
                         modifier = Modifier.fillMaxWidth()

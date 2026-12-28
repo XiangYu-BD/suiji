@@ -6,4 +6,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="250"
-    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.jingdong.app.mall,com.taobao.taobao,com.sankuai.meituan,com.sankuai.meituan.takeoutnew,com.xunmeng.pinduoduo,cn.samsclub.app,com.ss.android.ugc.aweme,com.unionpay" />
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.jingdong.app.mall,com.jd.jrapp,com.taobao.taobao,com.sankuai.meituan,com.sankuai.meituan.takeoutnew,com.xunmeng.pinduoduo,cn.samsclub.app,com.ss.android.ugc.aweme,com.unionpay" />

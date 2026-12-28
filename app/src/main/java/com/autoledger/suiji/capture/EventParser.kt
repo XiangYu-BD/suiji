@@ -15,6 +15,7 @@ object EventParser {
     const val PKG_WECHAT = "com.tencent.mm"
     const val PKG_ALIPAY = "com.eg.android.AlipayGphone"
     const val PKG_JD = "com.jingdong.app.mall"
+    const val PKG_JD_FINANCE = "com.jd.jrapp"
     const val PKG_TAOBAO = "com.taobao.taobao"
     const val PKG_MEITUAN = "com.sankuai.meituan"
     const val PKG_MEITUAN_WAIMAI = "com.sankuai.meituan.takeoutnew"
@@ -90,6 +91,13 @@ object EventParser {
         "按住 说话", "按住说话", "切换到按住说话", "更多功能按钮"
     )
 
+    private val billDetailRejectKeywords = listOf(
+        "跳往搜索页", "我的订单", "全部订单", "待收货", "待评价", "追加评价",
+        "加入购物车", "立即购买", "店铺推荐", "猜你喜欢",
+        "历史账单", "全部账单", "按月查看",
+        "按住 说话", "按住说话", "切换到按住说话", "更多功能按钮"
+    )
+
     private val dateInTextRegex = Regex("""(20\d{2})[.\-/年](\d{1,2})[.\-/月](\d{1,2})""")
     private val dateTimeInTextRegex = Regex("""(20\d{2})[.\-/年](\d{1,2})[.\-/月](\d{1,2})[日\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?""")
     private val signedDecimalAmountRegex = Regex("""(?<![\dA-Za-z])([+-])\s*[¥￥]?\s*(\d{1,7}(?:,\d{3})*\.\d{2})(?!\d)""")
@@ -125,8 +133,8 @@ object EventParser {
 
     private val cardLast4Patterns = listOf(
         Regex("""尾号(?:为|是)?\s*[*＊]?\s*(\d{4})"""),
-        Regex("""(?:信用卡|储蓄卡|借记卡|银行卡|卡)[^0-9\n]{0,6}[(（*＊](\d{4})[)）]?"""),
-        Regex("""[(（](\d{4})[)）]\s*(?:信用卡|储蓄卡|消费|支出|退款|还款|交易)"""),
+        Regex("""(?:信用卡|储蓄卡|借记卡|银行卡|银行|卡)[^0-9\n]{0,8}[(（*＊]\s*(\d{4})\s*[)）]?"""),
+        Regex("""[(（]\s*(\d{4})\s*[)）]\s*(?:信用卡|储蓄卡|借记卡|消费|支出|退款|还款|交易)"""),
         Regex("""[（(]\s*(\d{4})\s*[）)]""")
     )
 
@@ -135,13 +143,17 @@ object EventParser {
         if (combined.isBlank()) return null
 
         // 针对无障碍页面的防误触硬闸门：
-        // 例外：微信 / 支付宝单笔「账单详情」页走专用「防重补漏」通道（带精确消费时间、限近 90 天、查重后已记静默补全、漏记弹胶囊手动确认）
+        // 例外：微信 / 支付宝 / 京东 / 京东金融单笔「账单详情」页走专用「防重补漏」通道（带精确消费时间、限近 90 天、查重后已记静默补全、漏记弹胶囊手动确认）
         if (event.channel == CaptureChannel.ACCESSIBILITY) {
+            val isBillDetailPkg = event.packageName in setOf(PKG_ALIPAY, PKG_WECHAT, PKG_JD, PKG_JD_FINANCE)
+            val isBillDetailText = combined.contains("账单详情") ||
+                (event.packageName in setOf(PKG_JD, PKG_JD_FINANCE) && combined.contains("交易详情"))
+            if (isBillDetailPkg && isBillDetailText) {
+                if (billDetailRejectKeywords.any { combined.contains(it) }) return null
+                return parseBillDetailBackfill(event, combined)
+            }
             if (accessibilityBrowseOrHistoryKeywords.any { combined.contains(it) }) {
                 return null
-            }
-            if (event.packageName in setOf(PKG_ALIPAY, PKG_WECHAT) && combined.contains("账单详情")) {
-                return parseBillDetailBackfill(event, combined)
             }
             if (combined.contains("账单详情")) {
                 return null
@@ -150,7 +162,7 @@ object EventParser {
                 return null
             }
             val isCommercePkg = event.packageName in setOf(
-                PKG_JD, PKG_TAOBAO, PKG_MEITUAN, PKG_MEITUAN_WAIMAI, PKG_PDD, PKG_SAMS, PKG_DOUYIN
+                PKG_JD, PKG_JD_FINANCE, PKG_TAOBAO, PKG_MEITUAN, PKG_MEITUAN_WAIMAI, PKG_PDD, PKG_SAMS, PKG_DOUYIN
             )
             if (isCommercePkg) {
                 val distinctPrices = currencyPriceRegex.findAll(combined).map { it.value.replace(" ", "") }.toSet()
@@ -179,7 +191,7 @@ object EventParser {
         return when {
             event.packageName == PKG_WECHAT -> parseWeChat(event, combined)
             event.packageName == PKG_ALIPAY -> parseAlipay(event, combined)
-            event.packageName in setOf(PKG_JD, PKG_TAOBAO, PKG_MEITUAN, PKG_MEITUAN_WAIMAI, PKG_PDD, PKG_SAMS, PKG_DOUYIN) ->
+            event.packageName in setOf(PKG_JD, PKG_JD_FINANCE, PKG_TAOBAO, PKG_MEITUAN, PKG_MEITUAN_WAIMAI, PKG_PDD, PKG_SAMS, PKG_DOUYIN) ->
                 parseCommerceApp(event, combined)
             event.packageName == PKG_UNIONPAY || bankPackages.containsKey(event.packageName) ->
                 parseBankOrUnionPay(event, combined)
@@ -365,20 +377,34 @@ object EventParser {
         val last4 = extractCardLast4(combined)
         val paymentMethod = buildPaymentMethod(combined, bank, last4)
 
-        val isAlipay = event.packageName == PKG_ALIPAY
-        val channelName = if (isAlipay) "支付宝" else "微信支付"
-        val appLabel = if (isAlipay) "支付宝" else "微信"
+        val (channelName, appLabel) = when (event.packageName) {
+            PKG_ALIPAY -> "支付宝" to "支付宝"
+            PKG_WECHAT -> "微信支付" to "微信"
+            PKG_JD -> "京东支付" to "京东"
+            PKG_JD_FINANCE -> "京东金融" to "京东金融"
+            else -> event.appName to event.appName
+        }
+        val isJd = event.packageName in setOf(PKG_JD, PKG_JD_FINANCE)
 
-        val merchant = extractLabeledField(
+        val rawMerchant = extractLabeledField(
             combined,
-            listOf("商户全称", "收款方", "对方账户", "商户", "商家", "交易对象")
+            listOf("商户全称", "商户名称", "收款方", "对方账户", "交易对方", "商户", "商家", "交易对象")
         ).ifBlank {
             extractBillDetailTopTitle(combined)
         }
+        val merchant = if (isJd && (rawMerchant.isBlank() || rawMerchant == "京东平台商户" || rawMerchant == "京东商城")) {
+            "京东"
+        } else {
+            rawMerchant
+        }
+
+        val jdServiceItem = if (isJd) extractJdServiceDetailItem(combined) else ""
         val itemSummary = extractLabeledField(
             combined,
-            listOf("商品说明", "商品", "交易说明", "备注")
-        ).ifBlank { merchant }
+            listOf("商品说明", "商品名称", "商品", "交易说明", "备注")
+        ).ifBlank {
+            jdServiceItem
+        }.ifBlank { merchant }
 
         return ParsedEvent(
             type = type,
@@ -390,7 +416,7 @@ object EventParser {
             paymentMethodDetail = paymentMethod,
             bankHint = bank,
             cardLast4 = last4,
-            isOrderDetailSource = itemSummary.isNotBlank(),
+            isOrderDetailSource = itemSummary.isNotBlank() && itemSummary != merchant,
             isBankNoticeSource = !bank.isNullOrBlank() && !last4.isNullOrBlank(),
             isLowInfoPersonalTransfer = false,
             dedupKey = "${event.packageName}:BILL_DETAIL:$type:$amountCents:$billDate",
@@ -399,8 +425,34 @@ object EventParser {
         )
     }
 
+    private fun extractJdServiceDetailItem(combined: String): String {
+        val lines = combined.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val anchorIdx = lines.indexOfFirst { it == "服务详情" || it.startsWith("服务详情") || Regex("""^共\d+笔订单$""").matches(it) }
+        if (anchorIdx < 0) return ""
+        val skipPrefixes = listOf(
+            "服务详情", "共", "正在出库", "已发货", "已签收", "已完成", "订单编号", "总订单编号",
+            "商户单号", "体验福有余", "领", "其他服务", "账单分类", "收支统计", "查看常见问题",
+            "对此账单有疑问", "调研问卷"
+        )
+        for (i in (anchorIdx + 1) until minOf(lines.size, anchorIdx + 7)) {
+            val line = lines[i]
+            if (line == "其他服务" || line.startsWith("体验福有余") || line.startsWith("账单分类")) break
+            if (line.length < 3) continue
+            if (skipPrefixes.any { line.startsWith(it) }) continue
+            if (line.contains("订单编号") || line.contains("京豆")) continue
+            if (Regex("""^[\d\s\-:+¥￥.,]+$""").matches(line)) continue
+            return line.removeSuffix(">").trim()
+        }
+        return ""
+    }
+
     private fun extractBillDetailTopTitle(combined: String): String {
-        val skip = setOf("账单详情", "返回", "关闭", "更多", "交易成功", "支付成功", "当前状态", "已完成", "付款方式", "支付方式", "创建时间", "支付时间", "商品说明", "订单号", "商户单号")
+        val skip = setOf(
+            "账单详情", "交易详情", "返回", "关闭", "更多", "交易成功", "支付成功",
+            "当前状态", "已完成", "付款方式", "支付方式", "创建时间", "支付时间",
+            "商品说明", "订单号", "总订单编号", "商户单号", "服务详情", "其他服务",
+            "账单分类", "收支统计", "查看常见问题", "对此账单有疑问"
+        )
         return combined.lines()
             .map { it.trim() }
             .firstOrNull { line ->
@@ -418,6 +470,7 @@ object EventParser {
     private fun parseCommerceApp(event: RawCaptureEvent, combined: String): ParsedEvent? {
         val platformName = when (event.packageName) {
             PKG_JD -> "京东"
+            PKG_JD_FINANCE -> "京东金融"
             PKG_TAOBAO -> "淘宝"
             PKG_MEITUAN, PKG_MEITUAN_WAIMAI -> "美团"
             PKG_PDD -> "拼多多"
@@ -637,6 +690,28 @@ object EventParser {
         if (m1 != null) return m1.groupValues[1]
         val m2 = Regex("""购物-([^\s，,。|｜]{2,32})""").find(text)
         if (m2 != null) return m2.groupValues[1]
+
+        // 兼容支付宝新版「支付成功」无标签页（如：支付成功￥200.00 / 杭州城市通交通卡有限公司 / ￥200.00）
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val successIdx = lines.indexOfFirst { it.contains("支付成功") || it.contains("付款成功") }
+        if (successIdx >= 0) {
+            val skipWords = listOf(
+                "支付成功", "付款成功", "付款方式", "支付方式", "支付金额", "完成", "回首页",
+                "查看详情", "信用卡", "储蓄卡", "借记卡", "花呗", "余额宝", "支付宝", "红包",
+                "优惠", "立减", "积分", "能量", "券", "推荐"
+            )
+            for (i in (successIdx + 1) until minOf(lines.size, successIdx + 5)) {
+                val line = lines[i]
+                if (line.length in 2..32 &&
+                    !line.contains("¥") &&
+                    !line.contains("￥") &&
+                    !Regex("""^[+\-\d.,\s元]+$""").matches(line) &&
+                    skipWords.none { line.contains(it) }
+                ) {
+                    return line
+                }
+            }
+        }
         return ""
     }
 
